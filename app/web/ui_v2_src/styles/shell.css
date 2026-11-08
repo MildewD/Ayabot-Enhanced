@@ -1,0 +1,208 @@
+/* Ayabot-Enhanced WebUI v2 · 外壳与运行总览样式
+ * 归属：shell-dev。只补 styles.css（lead 独占）没有的部分：
+ * 顶栏标题/面包屑、用户菜单、移动端侧栏、总览页专属块。
+ * 颜色一律走 CSS 变量，明暗主题自动跟随。
+ */
+
+/* ── 品牌：mark 从单字母 A 换成 AE，两字母要收字距/降字号才不撑 ── */
+.brand .mark { font-size: 12px; letter-spacing: -.05em; }
+.login-card .mark { font-size: 15px; letter-spacing: -.05em; }
+.railfoot .rf-brand { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.railfoot .rf-brand b { color: var(--ink-2); font-weight: 600; }
+.railfoot .rf-brand span { color: var(--dim-2); }
+
+/* ── 顶栏 ─────────────────────────────────────────────────────── */
+.titles { min-width: 0; }
+.top h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumbs { display: flex; align-items: center; gap: 5px; color: var(--dim-2); font-size: 11.5px; margin-top: 2px; }
+.crumbs svg { opacity: .6; flex: none; }
+.crumbs .cb-strong { color: var(--dim); }
+.top .chip { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.top .chip .dotmark { font-size: 9px; color: var(--dim-2); line-height: 1; }
+.top .chip.live .dotmark { color: var(--ok); }
+.top .chip.warn .dotmark { color: var(--warn); }
+.top .chip.bad .dotmark { color: var(--bad); }
+
+.rail-toggle { display: none; }
+.rail-scrim { display: none; }
+.nav-empty { margin: 0; padding: 8px 9px; font-size: 11.5px; color: var(--dim-2); }
+
+/* ── 用户菜单 ─────────────────────────────────────────────────── */
+.um { position: relative; }
+.um-btn {
+  display: flex; align-items: center; gap: 8px; padding: 4px 9px 4px 4px; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2);
+}
+.um-btn:hover { border-color: var(--acc-line); }
+.um-av {
+  width: 22px; height: 22px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  background: linear-gradient(140deg, var(--acc), var(--blue)); color: var(--acc-ink);
+  font-size: 10px; font-weight: 700; letter-spacing: -.02em;
+}
+.um-name { font-size: 12px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.um-pop {
+  position: absolute; right: 0; top: calc(100% + 7px); z-index: 60; min-width: 208px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
+  box-shadow: 0 20px 44px -22px #000; padding: 6px;
+}
+.um-head { padding: 8px 10px 9px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line-soft); }
+.um-head b { font-size: 12.5px; }
+.um-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; cursor: pointer;
+  background: transparent; border: 0; border-radius: var(--r); padding: 8px 10px; font-size: 12.5px; color: var(--ink-2);
+}
+.um-item:hover { background: var(--panel-2); color: var(--ink); }
+.um-item.danger { color: var(--bad); }
+.um-item.danger:hover { background: var(--bad-soft); }
+.um-sep { height: 1px; background: var(--line-soft); margin: 5px 0; }
+
+/* ── 登录卡片 ─────────────────────────────────────────────────── */
+.login-form { margin: 0; }
+.login-form .field:last-of-type { margin-bottom: 14px; }
+.login-card .mark { font-size: 17px; }
+.dlgtext-lead { margin: 0 0 12px; font-size: 12.5px; color: var(--warn); }
+
+/* ── 运行总览 ─────────────────────────────────────────────────── */
+.ov { min-width: 0; }
+.ov-kpi { margin-bottom: 14px; }
+.ov-col, .ov-side { min-width: 0; }
+.ov-rack-body { min-width: 0; }
+.ov-stamp { font-size: 11px; color: var(--dim-2); white-space: nowrap; }
+.ov-legend { margin: 0; padding: 0 2px; font-size: 11px; line-height: 1.7; color: var(--dim-2); }
+
+.rname b { font-weight: 600; }
+.rname small { display: block; color: var(--dim-2); font-size: 11px; margin-top: 1px; }
+.ov-cell-stack { display: flex; flex-direction: column; gap: 3px; }
+.ov-cell-stack small { color: var(--dim-2); font-size: 11px; }
+.ov-queue { display: flex; align-items: center; gap: 8px; }
+.ov-queue .meter { width: 76px; flex: none; }
+.ov-queue b { font-size: 11.5px; color: var(--ink-2); }
+.tbl.clickable tbody tr { cursor: pointer; }
+.tbl td .badge { white-space: nowrap; }
+
+/* 需要处理 */
+.attn-list { display: flex; flex-direction: column; }
+.attn-row {
+  display: flex; align-items: center; gap: 11px; padding: 11px 14px;
+  border-bottom: 1px solid var(--line-soft); border-left: 2px solid transparent;
+}
+.attn-row:last-child { border-bottom: 0; }
+.attn-row.warn { border-left-color: var(--warn); }
+.attn-row.bad { border-left-color: var(--bad); }
+.attn-ic { color: var(--dim); flex: none; display: grid; place-items: center; }
+.attn-row.warn .attn-ic { color: var(--warn); }
+.attn-row.bad .attn-ic { color: var(--bad); }
+.attn-txt { min-width: 0; flex: 1; }
+.attn-txt b { font-size: 12.5px; font-weight: 600; display: block; }
+.attn-txt small { color: var(--dim-2); font-size: 11.5px; }
+
+/* 常用开关（只读摘要） */
+.feat-list { padding: 4px 14px 10px; }
+.feat-row { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.feat-row:last-child { border-bottom: 0; }
+.feat-lb { font-size: 12.5px; color: var(--ink-2); }
+.feat-ex { margin-left: auto; font-size: 11px; color: var(--dim-2); max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 常用开关（可点）：真开关用 ui.switch 的 .switch/.sw（见 styles.css），这里只加行状态 */
+.feat-row .switch { margin-left: auto; }
+.feat-row .feat-ex { margin-left: 0; }
+.feat-row.pending { opacity: .62; }
+.switch.busy { position: relative; }
+.switch.busy::after {
+  content: ""; position: absolute; right: -16px; top: 50%; margin-top: -6px;
+  width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--panel-3);
+  border-top-color: var(--acc); animation: spin .8s linear infinite;
+}
+.feat-row.ro .feat-ro { font-size: 10.5px; color: var(--dim-2); }
+.ov-swfoot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; border-top: 1px solid var(--line-soft);
+}
+.ov-swfoot .ov-note { margin: 0; flex: 1; min-width: 140px; }
+.ov-switches header { flex-wrap: wrap; row-gap: 8px; }
+.ov-switches header h2 { flex: none; white-space: nowrap; }
+.ov-switches header .ov-stamp { order: 3; width: 100%; }
+.ov-switches header .sp { margin-left: auto; }
+.ov-switches header .sp select.inp { width: auto; min-width: 116px; max-width: 180px; }
+
+/* 弹幕分布 */
+.spark-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 10.5px; color: var(--dim-2); font-family: var(--mono); }
+.ov-note { margin: 8px 0 0; font-size: 11.5px; color: var(--dim-2); }
+
+/* ── 对比度校正（styles.css 里 --dim-2 贴在 --panel/--bg-2 上只有 2.7~3.0:1，低于可读线）
+   只覆盖外壳与总览用到的微标签；选择器特异性不低于 styles.css 的同名规则，且本文件在后加载。
+   不动 styles.css 的调色板本身（那是 lead 的所有权）。 */
+.top .crumbs,
+.top .crumbs .cb-strong,
+.navgroup > p,
+.brand span,
+.railfoot,
+.login-note,
+.empty-h,
+.tbl th,
+.cmdk,
+.cmdk kbd,
+.cmdk-item .meta,
+.stat > span,
+.card > header .sp,
+.um-head .badge,
+.ov-stamp,
+.spark-axis,
+.ov-legend,
+.ov-note,
+.rname small,
+.ov-cell-stack small,
+.attn-txt small,
+.feat-ex { color: var(--dim); }
+.top .crumb-sep { color: var(--dim-2); }
+/* 「已停止」这类灰状态点也要看得清（styles.css 里用的是 --dim-2） */
+.state.off { color: var(--dim); }
+
+/* ── 响应式：1280 / 1024 / 860 / 390 ─────────────────────────── */
+@media (max-width: 1180px) {
+  .ov-queue .meter { width: 60px; }
+}
+@media (max-width: 1024px) {
+  .cmdk { min-width: 0; }
+  .cmdk > span { max-width: 132px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (max-width: 860px) {
+  :root { --rail-w: 244px; }
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .rail {
+    position: fixed; top: 0; left: 0; bottom: 0; width: var(--rail-w); z-index: 120;
+    transform: translateX(-100%); transition: transform .18s ease-out; box-shadow: 0 0 60px -10px #000;
+  }
+  .app.rail-open .rail { transform: none; }
+  .app.rail-open .rail-scrim { display: block; position: fixed; inset: 0; z-index: 110; background: rgba(4, 9, 13, .5); }
+  .rail-toggle { display: inline-grid; }
+  .view { padding: 14px 14px 40px; }
+  .top { padding: 10px 14px; gap: 9px; }
+  .crumbs { display: none; }
+  .cmdk > span, .cmdk kbd { display: none; }
+  .cmdk { padding: 6px 8px; }
+}
+@media (max-width: 620px) {
+  /* 窄屏不挤表格：给足宽度让它在自己的滚动容器里横向滚，
+     并锁住「状态 / 账号 / 队列 / 心跳」这几列不换行，
+     否则中文会被拆成一字一行（390 宽实测过）。 */
+  .ov-rack .tbl { min-width: 660px; }
+  .ov-rack .tbl th, .ov-rack .tbl td { white-space: nowrap; }
+  .ov-rack .tbl th:first-child, .ov-rack .tbl td:first-child { white-space: normal; }
+  .ov-rack .tblwrap { -webkit-overflow-scrolling: touch; }
+  .um-name { display: none; }
+  .um-btn { padding: 4px; }
+  .top .chip { font-size: 11px; padding: 5px 8px; }
+  .card > header { flex-wrap: wrap; row-gap: 8px; }
+  .card > header .sp { margin-left: 0; width: 100%; justify-content: space-between; }
+  .ov-queue .meter { width: 48px; }
+  .attn-row { align-items: flex-start; }
+  .ov-note, .ov-legend { font-size: 11px; }
+}
+@media (max-width: 420px) {
+  :root { --rail-w: 232px; }
+  .view { padding: 12px 10px 36px; }
+  .top { padding: 9px 10px; }
+  .top .chip { max-width: 108px; overflow: hidden; text-overflow: ellipsis; }
+  .feat-ex { display: none; }
+  .login-card { padding: 20px 16px; }
+}

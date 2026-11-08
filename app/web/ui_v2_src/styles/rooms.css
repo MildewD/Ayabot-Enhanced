@@ -1,0 +1,134 @@
+/* Ayabot WebUI v2 · 房间机架 / 房间控制台 / 实时弹幕（归属：rooms-dev）
+ * 只放这三个页面的专属样式；通用组件（.card / .btn / .tbl / .badge / .state / .bars …）在 styles.css。
+ * 颜色一律走 CSS 变量，明暗双主题自动跟随。
+ */
+
+/* ══ 页头 ══════════════════════════════════════════════════════ */
+.rm-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+.rm-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: .01em; }
+.rm-head .rm-sub { margin: 5px 0 0; font-size: 12px; color: var(--dim); max-width: 82ch; }
+.rm-head .btnrow { margin-left: auto; flex: none; }
+.rm-stats { margin-bottom: 14px; }
+
+/* ══ 工具栏 ════════════════════════════════════════════════════ */
+.rm-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rm-bar .grow { flex: 1; min-width: 8px; }
+.rm-bar .lbl { font-size: 11.5px; color: var(--dim-2); }
+.rm-bar .inp { width: auto; min-width: 116px; }
+.rm-bar .inp.date { min-width: 142px; }
+.rm-bar .inp.kw { min-width: 208px; }
+.rm-cardhead { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+.rm-cardhead h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.rm-cardhead .sp { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 主操作优先可见：窄容器下工具栏换行，别把「导出 PNG 图」挤出视口 */
+.rm-cardhead .btnrow { flex: 0 1 auto; flex-wrap: wrap; }
+.rm-note { margin: 0; padding: 10px 14px; font-size: 11.5px; color: var(--dim-2); border-top: 1px solid var(--line-soft); }
+.rm-pad { padding: 14px; }
+
+/* ══ 房间机架 ══════════════════════════════════════════════════ */
+.rm-room { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rm-room b { font-size: 13px; font-weight: 600; }
+.rm-room span { font-size: 11px; color: var(--dim-2); font-family: var(--mono); }
+.rm-acct { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.rm-acct span { font-size: 11px; color: var(--dim-2); font-family: var(--mono); }
+.rm-hb { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink-2); align-items: flex-start; }
+.rm-hb span { font-size: 11px; color: var(--dim-2); }
+.rm-hb .badge { align-self: flex-start; width: fit-content; max-width: 100%; }
+.rm-queue { display: flex; align-items: center; gap: 8px; }
+.rm-queue .meter { flex: 1; min-width: 52px; }
+.rm-acts { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.rm-more { width: 26px; height: 26px; margin-left: 2px; }
+.rm-menu { display: flex; flex-direction: column; gap: 8px; }
+.rm-menu .btn { justify-content: flex-start; }
+
+/* ══ 房间控制台 ════════════════════════════════════════════════ */
+.rm-detail { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.rm-detail h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.rm-detail .rm-meta { font-size: 11.5px; color: var(--dim-2); font-family: var(--mono); }
+.rm-detail .btnrow { margin-left: auto; }
+.rm-insp .hd { padding: 13px 14px; background: linear-gradient(180deg, var(--panel-2), var(--panel)); border-bottom: 1px solid var(--line); }
+.rm-insp .hd b { font-size: 13.5px; }
+.rm-insp .kv { padding: 4px 14px 10px; }
+.rm-insp .kv div { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line-soft); font-size: 12px; }
+.rm-insp .kv div:last-child { border-bottom: 0; }
+.rm-insp .kv dt { color: var(--dim-2); flex: none; min-width: 68px; }
+.rm-insp .kv dd { margin: 0 0 0 auto; text-align: right; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-insp .kv dd.mono { font-family: var(--mono); }
+.rm-insp .acts { display: flex; gap: 8px; padding: 0 14px 14px; }
+.rm-insp .acts .btn { flex: 1; }
+
+.rm-user { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.rm-ava { width: 26px; height: 26px; border-radius: 8px; flex: none; display: grid; place-items: center; overflow: hidden;
+  background: var(--panel-3); color: var(--dim); font-size: 11px; }
+.rm-ava img { width: 100%; height: 100%; object-fit: cover; }
+.rm-user .who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rm-user .who b { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-user .who span { font-size: 10.5px; color: var(--dim-2); font-family: var(--mono); }
+.rm-rank { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px;
+  background: var(--panel-3); color: var(--dim-2); font-size: 11px; font-family: var(--mono); }
+.rm-rank.top { background: var(--acc-soft); color: var(--acc); font-weight: 600; }
+
+.rm-key { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--line);
+  border-radius: var(--r); background: var(--bg-2); font-family: var(--mono); font-size: 12px; }
+.rm-key code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.rm-key .icon-btn { flex: none; }
+.rm-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+@media (max-width: 980px) { .rm-grid2 { grid-template-columns: minmax(0, 1fr); } }
+.rm-warn { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r);
+  background: var(--warn-soft); border: 1px solid #5A4416; color: var(--warn); font-size: 12px; line-height: 1.6; }
+.rm-warn svg { flex: none; margin-top: 1px; }
+.rm-hint { margin: 0; font-size: 11.5px; color: var(--dim-2); line-height: 1.6; }
+
+/* ══ 弹幕页：逐小时分布 / 弹幕流 ══════════════════════════════ */
+.rm-hours { display: flex; align-items: flex-end; gap: 3px; height: 136px; padding: 14px 14px 10px; }
+.rm-hour { flex: 1; height: 100%; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 6px; }
+.rm-hour em { font-style: normal; font-size: 10px; color: var(--dim-2); font-family: var(--mono); }
+.rm-hour i { display: block; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--panel-3); }
+.rm-hour.on i { background: linear-gradient(180deg, var(--acc), var(--blue)); }
+.rm-hour.peak i { box-shadow: 0 0 0 1px var(--acc-line); }
+.rm-hour span { font-size: 9.5px; color: var(--dim-2); font-family: var(--mono); }
+
+.rm-stream { max-height: 540px; overflow-y: auto; }
+.rm-dm { display: grid; grid-template-columns: 62px 150px minmax(0, 1fr); gap: 10px; align-items: baseline;
+  padding: 6px 14px; border-bottom: 1px solid var(--line-soft); font-size: 12.5px; }
+.rm-dm:hover { background: var(--panel-2); }
+.rm-dm .t { font-family: var(--mono); font-size: 11px; color: var(--dim-2); }
+.rm-dm .u { color: var(--acc); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-dm .c { color: var(--ink-2); word-break: break-word; }
+.rm-dm mark { background: var(--acc-soft); color: var(--acc); border-radius: 3px; padding: 0 2px; }
+@media (max-width: 640px) {
+  .rm-dm { grid-template-columns: 56px minmax(0, 1fr); row-gap: 2px; }
+  .rm-dm .c { grid-column: 1 / -1; }
+}
+
+.rm-pager { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; }
+.rm-pager .grow { flex: 1; }
+
+/* ══ 抽屉表单 ══════════════════════════════════════════════════ */.rm-form { display: flex; flex-direction: column; }
+.rm-found { display: flex; align-items: center; gap: 7px; margin: -6px 0 12px; font-size: 11.5px; color: var(--dim-2); }
+.rm-found.ok { color: var(--ok); }
+.rm-found.bad { color: var(--bad); }
+.rm-found svg { flex: none; }
+
+/* ══ 运行日志（.logview 基础样式在 styles.css） ═══════════════ */
+.rm-log { max-height: 540px; }
+.rm-log .l-dim { color: var(--dim-2); }
+
+/* ══ 导出筛选：内联日历（.cal 在 styles.css，这里只做面板布局） ══ */
+.rm-calpanel { padding-top: 12px; }
+.rm-calpanel .cal { width: auto; max-width: 100%; }
+.rm-calpanel .cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.rm-calpanel .cal-d { height: 32px; }
+
+/* ══ 导出 PNG 成品图的预览 ════════════════════════════════════ */
+.rm-pngbox { display: flex; flex-direction: column; gap: 14px; }
+.rm-pngfig { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.rm-pngfig img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); }
+.rm-pngfig figcaption { font-size: 11px; color: var(--dim-2); font-family: var(--mono); }
+
+@media (max-width: 640px) {
+  .rm-cardhead .inp.date { min-width: 100%; }
+  .rm-head { flex-direction: column; }
+  .rm-head .btnrow { margin-left: 0; }
+}
+

@@ -47,6 +47,7 @@ class FeatureConfig:
     # 新版多模板（支持随机+时段）
     welcome_templates_list: list[dict] | None = None       # [{"text":..., "time_start":0, "time_end":23}, ...]
     guard_welcome_templates_list: dict[str, list[dict]] | None = None  # {"captain":[...], "commander":[...], "governor":[...]}
+    guard_welcome_enabled: bool = True  # 大航海欢迎独立开关（舰长/提督/总督进房专属欢迎，优先级高于默认欢迎）
     periodic_messages_list: list[dict] | None = None       # [{"text":..., "time_start":0, "time_end":23}, ...]
     welcome_templates_for_uids: dict[int, str] | None = None  # uid -> template
     guard_welcome_templates: dict[str, str] | None = None     # captain/commander/governor -> template
@@ -66,6 +67,7 @@ class FeatureConfig:
     allow_bare_commands: bool = False  # 允许不带 # 前缀触发指令
     llm_bare_trigger: bool = False  # AI回复单独免#：弹幕开头匹配唤醒词即触发
     llm_keyword_trigger: bool = False  # 允许包含关键词就触发AI回复（需 AI免#前缀唤醒）
+    run_when_not_live: bool = False  # 未开播也保持弹幕连接运行（用于测试；开启后永不断连）
     pk_report_enabled: bool = True  # PK开始时汇报对手信息
     pk_end_report_enabled: bool = False  # PK结束汇报（默认关闭，胜利失败易报错）
     pk_report_template: str = "PK开始！对手{opponent}，{fans}粉，{guards}，{audience}观众，贡献{score}"  # PK汇报模板
@@ -294,6 +296,8 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             periodic_message_template=str(features.get("periodic_message_template", "")),
             welcome_templates_for_uids=_ensure_int_keys(features.get("welcome_templates_for_uids", None) or None),
             guard_welcome_templates=features.get("guard_welcome_templates", None) or None,
+            # 大航海欢迎独立开关：默认开启（保持旧行为兼容）
+            guard_welcome_enabled=bool(features.get("guard_welcome_enabled", True)),
             # 新版多模板（支持随机+时段）
             welcome_templates_list=_normalize_template_list(features.get("welcome_templates_list") or features.get("welcome_templates")),
             guard_welcome_templates_list=_normalize_guard_template_list(features.get("guard_welcome_templates_list") or features.get("guard_welcome_templates")),
@@ -321,6 +325,7 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             use_chinese_numbers=bool(features.get("use_chinese_numbers", False)),
             use_chinese_numbers_global=bool(features.get("use_chinese_numbers_global", False)),
             pk_report_enabled=bool(features.get("pk_report_enabled", True)),
+            run_when_not_live=bool(features.get("run_when_not_live", False)),
             pk_end_report_enabled=bool(features.get("pk_end_report_enabled", False)),
             pk_report_template=str(features.get("pk_report_template", "PK开始！对手{opponent}，{fans}粉，{guards}，{audience}观众，贡献{score}")),
             pk_end_template=str(features.get("pk_end_template", "{result} 我方分数{score}")),
@@ -512,6 +517,7 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
             "periodic_message_template": config.features.periodic_message_template,
             "welcome_templates_for_uids": config.features.welcome_templates_for_uids,
             "guard_welcome_templates": config.features.guard_welcome_templates,
+            "guard_welcome_enabled": config.features.guard_welcome_enabled,
             "welcome_templates_list": config.features.welcome_templates_list,
             "guard_welcome_templates_list": config.features.guard_welcome_templates_list,
             "periodic_messages_list": config.features.periodic_messages_list,
@@ -538,6 +544,7 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
             "uid_blacklist": config.features.uid_blacklist,
             "keyword_filter": config.features.keyword_filter,
             "pk_report_enabled": config.features.pk_report_enabled,
+            "run_when_not_live": config.features.run_when_not_live,
             "pk_end_report_enabled": config.features.pk_end_report_enabled,
             "pk_report_template": config.features.pk_report_template,
             "pk_end_template": config.features.pk_end_template,
@@ -557,6 +564,10 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
                     "reply": rule.reply,
                     "match_mode": rule.match_mode,
                     "allowed_uids": rule.allowed_uids,
+                    # 时段是 KeywordRule 的字段、bot.py:983/1515 会用它做过滤，
+                    # 之前没序列化 → 前端拿不到 → 一保存就把用户配的时段抹成全天。
+                    "time_start": rule.time_start,
+                    "time_end": rule.time_end,
                 }
                 for rule in config.features.keyword_reply.rules
             ],
@@ -622,7 +633,15 @@ def update_config_from_dict(raw: dict[str, Any], cfg_path: str) -> bool:
         if "web_ui" in raw:
             existing.setdefault("web_ui", {}).update(raw["web_ui"])
         if "keyword_reply" in raw:
-            existing.setdefault("features", {})["keyword_reply"] = raw["keyword_reply"]
+            # 段内浅合并，而不是整段替换。
+            # 替换语义很危险：前端只传 {enabled:true} 就会把这个房间的全部关键词规则抹掉
+            # （ui.js 的开关只能单键提交）。rules 仍是「传了就整体替换」——
+            # 前端改规则时必须提交完整数组，这一点没变。
+            kr = existing.setdefault("features", {}).setdefault("keyword_reply", {})
+            if isinstance(kr, dict) and isinstance(raw["keyword_reply"], dict):
+                kr.update(raw["keyword_reply"])
+            else:
+                existing["features"]["keyword_reply"] = raw["keyword_reply"]
         if "custom_fortunes" in raw:
             existing["custom_fortunes"] = raw["custom_fortunes"]
         if "llm" in raw:

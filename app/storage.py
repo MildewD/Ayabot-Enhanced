@@ -420,18 +420,33 @@ class StatsStore:
         ).fetchall()
         return [r[0] for r in rows if r[0]]
 
-    def get_danmaku_log(self, limit: int = 50, offset: int = 0, date_from: str = "", date_to: str = "", asc: bool = True) -> list[dict[str, int | str]]:
+    def get_danmaku_log(self, limit: int = 50, offset: int = 0, date_from: str = "", date_to: str = "", asc: bool = True, keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "") -> list[dict[str, int | str]]:
         where = ""
-        params: list = [limit, offset]
+        params: list = []
         if date_from:
             where = " WHERE date(ts, 'unixepoch', 'localtime') >= ?"
-            params.insert(0, date_from)
+            params.append(date_from)
         if date_to:
             where += " AND date(ts, 'unixepoch', 'localtime') <= ?" if where else " WHERE date(ts, 'unixepoch', 'localtime') <= ?"
-            if date_to:
-                params.insert(0 if not date_from else 1, date_to)
-        # rebuild params: limit/offset are last
-        params = params[:-2] + [limit, offset] if len(params) > 2 else [limit, offset]
+            params.append(date_to)
+        if keyword:
+            kw = f"%{keyword}%"
+            where += " AND (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')" if where else " WHERE (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')"
+            params += [kw, kw]
+        if uname:
+            uv = f"%{uname}%"
+            where += " AND uname LIKE ? ESCAPE '\\'" if where else " WHERE uname LIKE ? ESCAPE '\\'"
+            params.append(uv)
+        if uid:
+            where += " AND uid = ?" if where else " WHERE uid = ?"
+            params.append(int(uid))
+        if start_ts:
+            where += " AND ts >= ?" if where else " WHERE ts >= ?"
+            params.append(int(start_ts))
+        if end_ts:
+            where += " AND ts <= ?" if where else " WHERE ts <= ?"
+            params.append(int(end_ts))
+        params += [limit, offset]
         order_dir = "ASC" if asc else "DESC"
         sql = f"SELECT id, ts, uid, uname, content FROM danmaku_log{where} ORDER BY id {order_dir} LIMIT ? OFFSET ?"
         rows = self._conn.execute(sql, params).fetchall()
@@ -440,7 +455,7 @@ class StatsStore:
             for r in rows
         ]
 
-    def get_danmaku_log_count(self, date_from: str = "", date_to: str = "") -> int:
+    def get_danmaku_log_count(self, date_from: str = "", date_to: str = "", keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "") -> int:
         where = ""
         params: list = []
         if date_from:
@@ -449,9 +464,152 @@ class StatsStore:
         if date_to:
             where += " AND date(ts, 'unixepoch', 'localtime') <= ?"
             params.append(date_to)
+        if keyword:
+            val = f"%{keyword}%"
+            where += " AND (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')" if where else " WHERE (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')"
+            params += [val, val]
+        if uname:
+            uv = f"%{uname}%"
+            where += " AND uname LIKE ? ESCAPE '\\'" if where else " WHERE uname LIKE ? ESCAPE '\\'"
+            params.append(uv)
+        if uid:
+            where += " AND uid = ?" if where else " WHERE uid = ?"
+            params.append(int(uid))
+        if start_ts:
+            where += " AND ts >= ?" if where else " WHERE ts >= ?"
+            params.append(int(start_ts))
+        if end_ts:
+            where += " AND ts <= ?" if where else " WHERE ts <= ?"
+            params.append(int(end_ts))
         row = self._conn.execute(f"SELECT COUNT(*) FROM danmaku_log{where}", params).fetchone()
         return int(row[0]) if row else 0
 
+    def get_danmaku_ts_list(self, date_from: str = "", date_to: str = "", keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "") -> list[int]:
+        """返回当前筛选集合下按时间升序排列的所有弹幕时间戳（用于录像/场次划分）。"""
+        where = ""
+        params: list = []
+        if date_from:
+            where = " WHERE date(ts, 'unixepoch', 'localtime') >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND date(ts, 'unixepoch', 'localtime') <= ?"
+            params.append(date_to)
+        if keyword:
+            val = f"%{keyword}%"
+            where += " AND (uname LIKE ? ESCAPE '\\\\' OR content LIKE ? ESCAPE '\\\\')" if where else " WHERE (uname LIKE ? ESCAPE '\\\\' OR content LIKE ? ESCAPE '\\\\')"
+            params += [val, val]
+        if uname:
+            uv = f"%{uname}%"
+            where += " AND uname LIKE ? ESCAPE '\\'" if where else " WHERE uname LIKE ? ESCAPE '\\'"
+            params.append(uv)
+        if uid:
+            where += " AND uid = ?" if where else " WHERE uid = ?"
+            params.append(int(uid))
+        if start_ts:
+            where += " AND ts >= ?" if where else " WHERE ts >= ?"
+            params.append(int(start_ts))
+        if end_ts:
+            where += " AND ts <= ?" if where else " WHERE ts <= ?"
+            params.append(int(end_ts))
+        rows = self._conn.execute(f"SELECT ts FROM danmaku_log{where} ORDER BY ts ASC, id ASC", params).fetchall()
+        return [int(r[0]) for r in rows]
+
+
+    def get_danmaku_users(self, date_from: str = "", date_to: str = "", keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "") -> list[dict[str, int | str]]:
+        """返回筛选集合下去重用户(uid+uname)，按发言次数降序，供前端用户筛选下拉使用。"""
+        where = ""
+        params: list = []
+        if date_from:
+            where = " WHERE date(ts, 'unixepoch', 'localtime') >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND date(ts, 'unixepoch', 'localtime') <= ?" if where else " WHERE date(ts, 'unixepoch', 'localtime') <= ?"
+            params.append(date_to)
+        if keyword:
+            val = f"%{keyword}%"
+            where += " AND (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')" if where else " WHERE (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')"
+            params += [val, val]
+        if uname:
+            uv = f"%{uname}%"
+            where += " AND uname LIKE ? ESCAPE '\\'" if where else " WHERE uname LIKE ? ESCAPE '\\'"
+            params.append(uv)
+        if uid:
+            where += " AND uid = ?" if where else " WHERE uid = ?"
+            params.append(int(uid))
+        if start_ts:
+            where += " AND ts >= ?" if where else " WHERE ts >= ?"
+            params.append(int(start_ts))
+        if end_ts:
+            where += " AND ts <= ?" if where else " WHERE ts <= ?"
+            params.append(int(end_ts))
+        rows = self._conn.execute(
+            f"SELECT uid, uname, COUNT(*) AS c FROM danmaku_log{where} GROUP BY uid, uname ORDER BY c DESC LIMIT 500", params
+        ).fetchall()
+        return [{"uid": int(r[0]), "uname": str(r[1]), "count": int(r[2])} for r in rows]
+
+    def get_danmaku_stats(self, date_from: str = "", date_to: str = "", keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "") -> dict:
+        """返回筛选集合的弹幕统计：总条数 / 去重用户数 / 发言TOP10 / 逐小时分布。"""
+        where = ""
+        params: list = []
+        if date_from:
+            where = " WHERE date(ts, 'unixepoch', 'localtime') >= ?"
+            params.append(date_from)
+        if date_to:
+            where += " AND date(ts, 'unixepoch', 'localtime') <= ?" if where else " WHERE date(ts, 'unixepoch', 'localtime') <= ?"
+            params.append(date_to)
+        if keyword:
+            val = f"%{keyword}%"
+            where += " AND (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')" if where else " WHERE (uname LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')"
+            params += [val, val]
+        if uname:
+            uv = f"%{uname}%"
+            where += " AND uname LIKE ? ESCAPE '\\'" if where else " WHERE uname LIKE ? ESCAPE '\\'"
+            params.append(uv)
+        if uid:
+            where += " AND uid = ?" if where else " WHERE uid = ?"
+            params.append(int(uid))
+        if start_ts:
+            where += " AND ts >= ?" if where else " WHERE ts >= ?"
+            params.append(int(start_ts))
+        if end_ts:
+            where += " AND ts <= ?" if where else " WHERE ts <= ?"
+            params.append(int(end_ts))
+        total = int(self._conn.execute(f"SELECT COUNT(*) FROM danmaku_log{where}", params).fetchone()[0])
+        distinct = int(self._conn.execute(f"SELECT COUNT(DISTINCT uid) FROM danmaku_log{where}", params).fetchone()[0])
+        top = self._conn.execute(
+            f"SELECT uid, uname, COUNT(*) AS c FROM danmaku_log{where} GROUP BY uid, uname ORDER BY c DESC LIMIT 10", params
+        ).fetchall()
+        hours = self._conn.execute(
+            f"SELECT CAST(strftime('%H', ts, 'unixepoch', 'localtime') AS INTEGER) AS h, COUNT(*) AS c FROM danmaku_log{where} GROUP BY h ORDER BY h", params
+        ).fetchall()
+        return {
+            "total": total,
+            "distinct_users": distinct,
+            "top_users": [{"uid": int(r[0]), "uname": str(r[1]), "count": int(r[2])} for r in top],
+            "hours": [{"hour": int(r[0]), "count": int(r[1])} for r in hours],
+        }
+
+    def get_danmaku_sessions(self, date_from: str = "", date_to: str = "", keyword: str = "", start_ts: str = "", end_ts: str = "", uid: str = "", uname: str = "", gap_sec: int = 14400) -> list[dict]:
+        """返回筛选集合下按相邻时间间隔 gap_sec 切分的直播场次列表，每场带 start/end(unix秒)、时长、条数。
+        内容完全不依赖机器，只做切分与统计。"""
+        ts_list = self.get_danmaku_ts_list(date_from=date_from, date_to=date_to, keyword=keyword, start_ts=start_ts, end_ts=end_ts, uid=uid, uname=uname)
+        sessions = []
+        for ts in ts_list:
+            if not sessions or ts - sessions[-1]["end"] >= max(1, gap_sec):
+                sessions.append({"start": ts, "end": ts})
+            else:
+                sessions[-1]["end"] = ts
+        out = []
+        for idx, s in enumerate(sessions):
+            cnt = self.get_danmaku_log_count(date_from=date_from, date_to=date_to, keyword=keyword, start_ts=str(s["start"]), end_ts=str(s["end"]), uid=uid, uname=uname)
+            out.append({
+                "index": idx,
+                "start": s["start"],
+                "end": s["end"],
+                "duration": s["end"] - s["start"],
+                "count": cnt,
+            })
+        return out
     def clear_danmaku_log(self, date_from: str = "", date_to: str = "") -> int:
         if date_from or date_to:
             where = ""

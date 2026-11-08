@@ -29,16 +29,19 @@ from typing import Any, Optional
 import aiohttp
 import yaml
 from fastapi import FastAPI, Request, Response as FastResponse
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 import uvicorn
 
 from bilibili_api import live
 
 from app.config import DEFAULT_ROOMS_DIR
 from app.process_manager import start_room, stop_room, restart_room, room_status, clean_room, set_rooms_base_dir, start_room_async, stop_room_async, restart_room_async, start_periodic_log_cleanup, cleanup_all_stale_pidfiles, last_exit_code
-from app.version import get_version_display
+from app.version import get_version, get_version_display
 
 _APP_VERSION = get_version_display()
+
+# 新版页面（app/web/ui_v2.py）的 mtime 缓存：开发期构建后免重启即时生效
+_UI_V2_MTIME: list[float] = [0.0]
 
 logger = logging.getLogger("webui")
 
@@ -470,13 +473,25 @@ def _check_auth(request: Request) -> bool:
     return False
 
 
-def _rate_limited(ip: str) -> bool:
+def _rate_limited(ip: str, limit: int = 240, window: float = 60.0) -> bool:
+    """按 IP 做滑动窗口限流。
+
+    ⚠️ 这里踩过一个"位置放错"的坑（2026-11-09 修）：
+    限流判断原先写在中间件的**放行名单之后**，而 `/api/login` 就在放行名单里 →
+    **登录接口实际上完全没限流**（实测连打 20 次错误密码全是 403、一次 429 都没有），
+    而登录之后的正常界面操作却被 60 次/分卡死（弹幕页 3 秒轮询 × 4 个接口 = 80 次/分，
+    必然触发 429，用户看到"断开→恢复→又断"的循环）。**防护对象搞反了。**
+
+    现在分两档调用：
+      - `/api/login`：严格档（防密码爆破）
+      - 其余已登录流量：宽松档（只防失控循环，正常用不会碰到）
+    """
     now = time.time()
     if ip not in _RATE_LIMIT:
         _RATE_LIMIT[ip] = []
-    # Clean old entries (>60s)
-    _RATE_LIMIT[ip] = [t for t in _RATE_LIMIT[ip] if now - t < 60]
-    if len(_RATE_LIMIT[ip]) >= 60:  # max 60 req/min per IP
+    # 清掉窗口外的旧记录
+    _RATE_LIMIT[ip] = [t for t in _RATE_LIMIT[ip] if now - t < window]
+    if len(_RATE_LIMIT[ip]) >= limit:
         return True
     _RATE_LIMIT[ip].append(now)
     return False
@@ -779,22 +794,38 @@ def _get_current_role(request: Request) -> tuple[str, str, list]:
 async def _auth_middleware(request: Request, call_next):
     client_ip = request.client.host if request.client else "unknown"
 
+    # ── 登录接口必须限流（防密码爆破）──────────────────────────────
+    # 注意：这一段必须放在下面那张"放行名单"**之前**。之前限流判断在整个中间件靠后的位置，
+    # 而 /api/login 属于放行名单 → 登录接口实际上从未被限流过（实测 20 次错误密码无 429）。
+    # 严格档：60 秒内最多 10 次登录尝试。
+    if request.url.path == "/api/login" and _rate_limited(f"login:{client_ip}", limit=10):
+        logger.warning("login rate limited: ip=%s", client_ip)
+        return JSONResponse({"error": "too many login attempts"}, status_code=429)
+
     # Allow login page, auth endpoint, image proxy, and static icons without auth
+    # `/` 会 302 到 /v2；`/classic` 是旧版页面（它自己带登录门），未登录时也要能拿到，
+    # 否则中间件会把它 302 回 `/`，而 `/` 又跳 /v2，形成来回打转。
     path = request.url.path
-    if (path in ("/", "/api/login", "/favicon.ico", "/icon-192.png")
+    if (path in ("/", "/v2", "/classic", "/v1", "/api/login", "/favicon.ico", "/icon-192.png")
             or path.startswith("/api/external/")
             or path.startswith("/api/proxy_image")):
         return await call_next(request)
 
-    if _rate_limited(client_ip):
+    # ── 已登录流量：宽松档，只防失控循环 ──────────────────────────
+    # 正常使用峰值：弹幕页轮询 28 次/分 + 切页/改筛选的即时加载，再加多开标签页，
+    # 240/分有充足余量；真出现死循环也能被拦住。
+    if _rate_limited(f"api:{client_ip}", limit=240):
         return JSONResponse({"error": "rate limited"}, status_code=429)
 
     # API paths need auth
     if not _check_auth(request):
         if path.startswith("/api/"):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        # 未登录访问任意页面 → 交给旧版登录页（它自带表单）。
+        # 注意别指回 "/"：那会 302 到 /v2，而 /v2 是放行的新登录卡，
+        # 用户点 /classic 却被弹到 /v2，语义不对。
         return FastResponse(
-            content='<script>window.location.href="/"</script>',
+            content='<script>window.location.href="/classic"</script>',
             status_code=302,
         )
 
@@ -1205,20 +1236,50 @@ async def api_save_llm_config(request: Request):
 
 @app.post("/api/llm_test")
 async def api_llm_test(request: Request):
-    """测试 LLM 连接."""
+    """测试 LLM 连接（「试一句」）。
+
+    为什么要支持 room_id 和 overrides：LLM 配置是**按房间**生效的
+    （房间机器人启动时读 `rooms/<id>/config.yaml` 的 llm 段）。如果这里只用
+    web 进程内存里的全局配置，就会出现「界面里测着是对的，机器人答的还是旧的」——
+    两者根本不是同一份配置。所以：
+      - 传 `room_id`：取该房间 config.yaml 的 llm 段（即机器人真正会用的那份）；
+      - 传 `overrides`：用界面上**尚未保存**的编辑值覆盖（当前人设/模型等），
+        这样改完可以先试再存；
+      - 都不传：退回全局（兼容旧前端）。
+    """
     try:
         body = await request.json()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return JSONResponse({"error": "bad request"}, status_code=400)
 
     from app.llm_client import LLMClient
 
+    cfg: dict[str, Any] = dict(_LLM_CONFIG_DICT)
+    room_id = str(body.get("room_id") or "").strip()
+    if room_id:
+        try:
+            from app.config import get_room_path, load_config, config_to_dict
+
+            cfg_path = get_room_path(room_id, base_dir=_ROOMS_BASE_DIR) / "config.yaml"
+            if cfg_path.exists():
+                cfg.update(config_to_dict(load_config(str(cfg_path))).get("llm") or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("llm_test 读取房间 %s 配置失败，退回全局: %s", room_id, exc)
+
+    overrides = body.get("overrides")
+    if isinstance(overrides, dict):
+        for k in ("provider", "api_key", "base_url", "model", "system_prompt",
+                  "temperature", "top_p", "max_tokens"):
+            if k in overrides and overrides[k] not in (None, ""):
+                cfg[k] = overrides[k]
+
     client = LLMClient(
-        provider=_LLM_CONFIG_DICT.get("provider", "openai"),
-        api_key=_LLM_CONFIG_DICT.get("api_key", ""),
-        base_url=_LLM_CONFIG_DICT.get("base_url", ""),
-        model=_LLM_CONFIG_DICT.get("model", ""),
-        system_prompt=_LLM_CONFIG_DICT.get("system_prompt", ""),
+        provider=cfg.get("provider", "openai"),
+        api_key=cfg.get("api_key", ""),
+        base_url=cfg.get("base_url", ""),
+        model=cfg.get("model", ""),
+        system_prompt=cfg.get("system_prompt", ""),
+        bot_name=cfg.get("wake_word") or _LLM_CONFIG_DICT.get("wake_word") or "ayabot",
     )
     text = body.get("text", "")
     reply = await client.chat(user_text=text, uname="测试")
@@ -1710,7 +1771,7 @@ async def api_user_change_password(request: Request):
 #  更新检查（自动选择国内可用的 GitHub 加速镜像）
 # ══════════════════════════════════════════════════════════════
 
-_UPDATE_REPO = "yujianke100/ayabot"
+_UPDATE_REPO = "MildewD/Ayabot-Enhanced"
 _UPDATE_ASSET = "Ayabot-latest.exe"
 _GH_RELEASE_API = f"https://api.github.com/repos/{_UPDATE_REPO}/releases/latest"
 
@@ -1725,8 +1786,8 @@ _META_SOURCES: tuple[tuple[str, str], ...] = (
     ("GitHub", ""),
 )
 # 安装包下载候选：国内线路在前，GitHub 直连垫底（仅作兜底展示）
-# Gitee 走它自己的国内 CDN（foruda.gitee.com），实测约 2 MB/s，是最稳的一条。
-_GITEE_REPO = "yujianke100/Ayabot"   # Gitee 上的仓库路径（owner/repo），需与密钥一致
+# 注：2026-11-08 移除了 Gitee 通道 —— 本改版在 Gitee 上没有对应仓库，
+# 留着只会把用户导向上游原版的安装包（或 404 死链）。
 _DOWNLOAD_SOURCES: tuple[tuple[str, str], ...] = (
     ("gh-proxy.com", "https://gh-proxy.com/"),
     ("hk.gh-proxy.com", "https://hk.gh-proxy.com/"),
@@ -1744,10 +1805,6 @@ _TAG_SOURCES: tuple[tuple[str, str], ...] = (
     ("ghproxy.net", "https://ghproxy.net/"),
     ("GitHub", ""),
 )
-# Gitee 的发行版 API（公开：无需 token，也不吃 GitHub 那 60 次/小时的限流）
-# 注意：不能用 /releases/latest —— 那条会返回我们自己建的 `latest` 别名发行版
-# （tag_name 字面就是 "latest"），拿不到真实版本号。改用列表接口再挑版本号最大的那个。
-_GITEE_RELEASES_API = f"https://gitee.com/api/v5/repos/{_GITEE_REPO}/releases?per_page=20"
 # 真实版本标签的形态（排除 latest 别名发行版）
 _VERSION_TAG_RE = re.compile(r"^v?\d+(?:\.\d+)*$")
 
@@ -1822,28 +1879,12 @@ def _release_urls(latest: str) -> dict[str, str]:
     return {
         "page": f"https://github.com/{_UPDATE_REPO}/releases/tag/{tag}",
         "asset": f"https://github.com/{_UPDATE_REPO}/releases/download/{tag}/{_UPDATE_ASSET}",
-        # Gitee 上一版一发行版，附件名固定；这里拼的是「版本无关」的 latest 别名地址
-        "gitee": f"https://gitee.com/{_GITEE_REPO}/releases/download/latest/{_UPDATE_ASSET}",
-        "gitee_tag": f"https://gitee.com/{_GITEE_REPO}/releases/download/{tag}/{_UPDATE_ASSET}",
     }
 
 
 def _download_lanes(asset_url: str, version: str | None = None) -> list[tuple[str, str]]:
-    """按「国内优先、GitHub 直连最后」排好的 (线路名, 完整地址) 列表。
-
-    Gitee 用 latest 别名（固定地址，不怕版本号变化）；下面还会追加一条按 tag 拼的，
-    以防 latest 别名没建成功但版本发行版在。
-    """
-    tag = f"v{version}" if version and not str(version).startswith("v") else str(version or "")
-    lanes: list[tuple[str, str]] = [
-        ("gitee", f"https://gitee.com/{_GITEE_REPO}/releases/download/latest/{_UPDATE_ASSET}"),
-    ]
-    if tag:
-        lanes.append(
-            ("gitee (tag)", f"https://gitee.com/{_GITEE_REPO}/releases/download/{tag}/{_UPDATE_ASSET}")
-        )
-    lanes += [(name, prefix + asset_url) for name, prefix in _DOWNLOAD_SOURCES]
-    return lanes
+    """按「国内优先、GitHub 直连最后」排好的 (线路名, 完整地址) 列表。"""
+    return [(name, prefix + asset_url) for name, prefix in _DOWNLOAD_SOURCES]
 
 
 async def _fetch_release_meta(
@@ -1902,38 +1943,6 @@ async def _fetch_latest_tag(
     return match.group(1), name
 
 
-async def _fetch_gitee_tag(session: aiohttp.ClientSession) -> tuple[Optional[str], str]:
-    """从 Gitee 的发行版 API 取最新版本号（公开、免 token、不吃 GitHub 限流）。
-
-    走列表接口而不是 /releases/latest：后者会返回我们自己维护的 `latest` 别名
-    （tag_name 字面是 "latest"），不是真实版本号。列表里同时有别名和真实版本，
-    所以按「版本号最大」挑，不看创建时间（重发旧版本时创建时间会更新）。
-    """
-    try:
-        async with session.get(
-            _GITEE_RELEASES_API, timeout=aiohttp.ClientTimeout(total=_META_ATTEMPT_TIMEOUT)
-        ) as resp:
-            if resp.status != 200:
-                return None, "gitee"
-            raw = await resp.read()
-        data = json.loads(raw)
-        if not isinstance(data, list):
-            return None, "gitee"
-        best: Optional[str] = None
-        best_key: tuple[int, ...] = ()
-        for rel in data:
-            tag = str((rel or {}).get("tag_name") or "").strip()
-            if not _is_version_tag(tag):
-                continue
-            key = _version_tuple(tag)
-            if key > best_key:
-                best, best_key = tag, key
-        return best, "gitee"
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("gitee tag failed: %s", exc)
-        return None, "gitee"
-
-
 async def _fetch_tag_race(
     session: aiohttp.ClientSession,
 ) -> tuple[Optional[str], str, int]:
@@ -1954,7 +1963,6 @@ async def _fetch_tag_race(
         asyncio.create_task(attempt(n, p, _META_STAGGER if not p else 0.0))
         for n, p in _TAG_SOURCES
     ]
-    tasks.append(asyncio.create_task(_fetch_gitee_tag(session)))
     try:
         for fut in asyncio.as_completed(tasks, timeout=_TAG_BUDGET):
             try:
@@ -2098,8 +2106,8 @@ def _version_tuple(text: str) -> tuple[int, ...]:
 def _is_version_tag(tag: str) -> bool:
     """`v1.2.3` / `1.2.3` 这类真实版本标签。
 
-    Gitee 上还有我们自己维护的 `latest` 别名发行版，它不是版本号，必须排除，
-    否则会拿 "latest" 当版本号去拼下载地址。
+    用来排除别名发行版（例如历史 Gitee 通道维护过的 `latest`，tag_name 字面就是
+    "latest"）—— 那种不是版本号，拿去拼下载地址会拼出无效链接。
     """
     return bool(_VERSION_TAG_RE.match(str(tag or "").strip()))
 
@@ -2154,6 +2162,57 @@ async def _warm_update_cache() -> None:
         logger.debug("warm update cache failed: %s", exc)
 
 
+async def _repo_has_release(session: aiohttp.ClientSession) -> Optional[bool]:
+    """这个仓库到底有没有发布过 Release？
+
+    为什么要单独探一次：取版本的几条路径把「仓库没有 Release（HTTP 404）」和
+    「网络/镜像不通」都归成 None，用户看到「直连与镜像均失败」会以为是网络问题，
+    实际可能只是这个改版仓库还没发过版本。
+
+    这里**只看状态码**、不解析内容，并且**走和其它元数据请求同一组镜像**
+    （国内直连 api.github.com 常年不通，只走直连的话这个探测等于没有）：
+      True  = 任一来源回了 200，说明仓库有 Release
+      False = 所有来源都明确回 404，基本可断定仓库没有 Release
+      None  = 说不清（全都不通/超时），沿用原来的兜底文案
+    """
+    verdict: list[Optional[bool]] = []
+
+    async def attempt(name: str, prefix: str, delay: float) -> None:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        try:
+            async with session.get(
+                prefix + f"/repos/{_UPDATE_REPO}/releases?per_page=1",
+                timeout=aiohttp.ClientTimeout(total=_META_ATTEMPT_TIMEOUT),
+            ) as resp:
+                if resp.status == 200:
+                    verdict.append(True)
+                elif resp.status == 404:
+                    verdict.append(False)
+        except Exception:  # noqa: BLE001  单条不通不影响其它来源
+            pass
+
+    tasks = [
+        asyncio.create_task(attempt(n, p, _META_STAGGER if not p else 0.0))
+        for n, p in _META_SOURCES
+    ]
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True), timeout=_META_BUDGET
+        )
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        for t in tasks:
+            t.cancel()
+
+    if True in verdict:
+        return True
+    if verdict and all(v is False for v in verdict):
+        return False
+    return None
+
+
 async def _compute_update_payload() -> dict:
     started_at = time.time()
     current = get_version_display()
@@ -2191,9 +2250,15 @@ async def _compute_update_payload() -> dict:
                 cur_ver = get_version().lstrip("v")
                 urls = _release_urls(cur_ver)
                 probes = await _probe_all(session, _download_lanes(urls["asset"], cur_ver))
+                # 区分「仓库还没有 Release」与「网络/镜像不通」—— 前者不该让用户去查网络
+                has_rel = await _repo_has_release(session)
+                if has_rel is False:
+                    err = "这个仓库还没有发布过 Release，暂时无法检查更新"
+                else:
+                    err = "无法获取版本信息（直连与镜像均失败）"
                 return {
                     "ok": False,
-                    "error": "无法获取版本信息（直连与镜像均失败）",
+                    "error": err,
                     "current": current,
                     "meta_ms": tag_ms,
                     "elapsed_ms": int((time.time() - started_at) * 1000),
@@ -2248,10 +2313,7 @@ async def _compute_update_payload() -> dict:
         recommended = next((d for d in downloads if d["ok"]), None)
     if recommended is None and meta_source:
         # 探测全部超时，但版本号是从某条镜像拿到的 —— 该镜像的下载地址通常也能用
-        if meta_source == "gitee":
-            rec_url = urls.get("gitee") or urls["asset"]
-        else:
-            rec_url = dict(_META_SOURCES).get(meta_source, "") + urls["asset"]
+        rec_url = dict(_META_SOURCES).get(meta_source, "") + urls["asset"]
         recommended = {
             "name": meta_source,
             "url": rec_url,
@@ -4400,7 +4462,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ayabot 直播间机器人</title>
+<title>Ayabot-Enhanced 直播间机器人</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -4968,6 +5030,70 @@ html.dark .dm-sess-picker .absolute .max-h-64::-webkit-scrollbar-thumb { backgro
 /* 追加 end */
 html.dark .dm-sess-badge { background: rgba(124,58,237,0.25); color: #c4b5fd; border-color: rgba(167,139,250,0.4); }
 html.dark .dm-rel-time { color: #c4b5fd; }
+
+/* ═────── 弹幕记录页整体统一（日间玻璃拟态 + 夜间一致性）────── */
+/* 工具区普通按钮（时间范围/秩序序号/弹幕统计/刷新场次：border bg-white 非 dm-field）对齐 dm-field 玻璃 */
+.dm-page .dm-toolbar button[class*="border"] {
+    background: rgba(255,255,255,0.85) !important; border-radius: 0.55rem !important;
+    transition: all .16s ease;
+}
+.dm-page .dm-toolbar button[class*="border"]:hover { background: rgba(248,250,252,0.95) !important; }
+/* 弹幕统计：四个大数字小卡玻璃化 */
+.dm-stats-card > .grid > .bg-white.rounded-xl.p-3 {
+    background: linear-gradient(135deg, rgba(255,255,255,0.85), rgba(248,250,252,0.6)) !important;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(226,232,240,0.7); border-radius: 0.9rem !important;
+}
+/* 弹幕统计：TOP 用户行玻璃化 */
+.dm-stats-card .bg-white.rounded-lg.px-2\.5.py-1\.5 {
+    background: rgba(255,255,255,0.7) !important; border-radius: 0.6rem !important;
+    border: 1px solid rgba(226,232,240,0.6);
+}
+/* 弹幕统计：逐小时迷你条形轨道柔和 */
+.dm-stats-card .bg-gray-100.rounded-full { background: rgba(226,232,240,0.6) !important; }
+/* 搜索状态横幅玻璃化 */
+.dm-page .bg-blue-50.rounded-lg {
+    background: rgba(239,246,255,0.85) !important;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(191,219,254,0.7); border-radius: 0.75rem !important;
+}
+/* 分页按钮日间玻璃 */
+.dm-page .dm-page-btn { background: rgba(255,255,255,0.85); border-color: rgba(226,232,240,0.8); }
+/* 夜间统一 */
+html.dark .dm-page mark {
+    background: rgba(217,119,6,0.28) !important; color: #fcd34d !important;
+}
+html.dark .dm-stats-card > .grid > .bg-white.rounded-xl.p-3 {
+    background: linear-gradient(135deg, rgba(30,41,59,0.75), rgba(15,23,42,0.6)) !important;
+    border-color: rgba(71,85,105,0.35);
+}
+html.dark .dm-stats-card .text-xl.font-bold.text-blue-700 { color: #93c5fd !important; }
+html.dark .dm-stats-card .text-xl.font-bold.text-purple-600 { color: #c4b5fd !important; }
+html.dark .dm-stats-card .text-xl.font-bold.text-amber-600 { color: #fcd34d !important; }
+html.dark .dm-stats-card .bg-white.rounded-lg.px-2\.5.py-1\.5 {
+    background: rgba(30,41,59,0.6) !important; border-color: rgba(71,85,105,0.3) !important;
+}
+html.dark .dm-stats-card .bg-gray-100.rounded-full { background: rgba(30,41,59,0.8) !important; }
+html.dark .dm-stats-card .text-gray-700 { color: #e2e8f0 !important; }
+html.dark .dm-stats-card .text-amber-500 { color: #fbbf24 !important; }
+html.dark .dm-stats-card .gb-card-title.text-blue-800 { color: #93c5fd !important; }
+html.dark .dm-page .bg-blue-50.rounded-lg {
+    background: rgba(30,58,138,0.35) !important; border-color: rgba(59,130,246,0.35) !important;
+    color: #bfdbfe !important;
+}
+html.dark .dm-page .bg-blue-50.rounded-lg .text-blue-400 { color: #93c5fd !important; }
+/* 换场新录像行夜间深紫高亮 */
+html.dark .dm-page tbody tr.bg-purple-50\/60 { background: rgba(88,28,135,0.32) !important; }
+/* 分页按钮夜间 */
+html.dark .dm-page .dm-page-btn {
+    background: rgba(30,41,59,0.6) !important; border-color: rgba(71,85,105,0.4) !important;
+    color: #cbd5e1 !important;
+}
+html.dark .dm-page .dm-page-btn.hover\:bg-gray-100:hover { background: rgba(51,65,85,0.7) !important; }
+html.dark .dm-page .dm-page-btn.text-gray-300 { color: #64748b !important; }
+/* 弹幕统计开光按钮激活态夜间 */
+html.dark .dm-toolbar button[class*="ring-2"][class*="bg-blue-50"] { background: rgba(30,58,138,0.4) !important; border-color: rgba(59,130,246,0.4) !important; }
+html.dark .dm-toolbar button[class*="ring-2"][class*="text-blue-700"] { color: #93c5fd !important; }
 /* 弹窗遮罩统一毛玻璃 */
 div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 
@@ -4976,6 +5102,54 @@ div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-ba
 ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.3); border-radius: 9999px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(99,102,241,0.5); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ═────── 管理员后台玻璃化（全局配置/预设模板/全局控制/用户管理/B站账号）────── */
+.adm-page > .bg-white.rounded-xl.shadow-sm {
+    background: linear-gradient(135deg, rgba(248,250,252,0.78), rgba(255,255,255,0.5));
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(226,232,240,0.9);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.8), 0 2px 8px rgba(148,163,184,0.08);
+    cursor: default;
+}
+.adm-page > .bg-white.rounded-xl.shadow-sm > h2 + p.text-xs { color: #64748b; }
+.adm-page .font-mono.font-bold { color: #4f46e5; }
+.adm-page label.text-xs { color: #475569; font-weight: 500; }
+.adm-page input[class*="border"], .adm-page select[class*="border"], .adm-page textarea[class*="border"] {
+    border-radius: 0.6rem; border-color: rgba(148,163,184,0.35); background-color: rgba(255,255,255,0.75);
+    transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
+}
+.adm-page input[class*="border"]:focus, .adm-page select[class*="border"]:focus, .adm-page textarea[class*="border"]:focus {
+    border-color: #6366f1 !important; box-shadow: 0 0 0 3px rgba(99,102,241,0.15); outline: none;
+    background-color: rgba(255,255,255,0.95);
+}
+.adm-page .bg-gray-50, .adm-page div.bg-gray-50 { background-color: rgba(248,250,252,0.7) !important; border-color: rgba(226,232,240,0.7) !important; border-radius: 0.85rem !important; }
+.adm-page .border.rounded-lg.p-4, .adm-page .border.rounded-lg.p-3 { border-color: rgba(226,232,240,0.8) !important; background-color: rgba(255,255,255,0.45); border-radius: 0.9rem !important; }
+.adm-page .bg-yellow-50 { background: rgba(255,251,235,0.7) !important; border-color: rgba(252,211,77,0.4) !important; border-radius: 0.7rem; }
+.adm-page div[class*="absolute"][class*="bg-white"][class*="border"] { border-color: rgba(226,232,240,0.8); border-radius: 0.8rem; }
+.adm-page button[class*="bg-blue-50"], .adm-page button[class*="bg-red-50"], .adm-page button[class*="bg-gray-100"] { transition: all .16s ease; }
+.adm-page h3.text-sm.font-bold { color: #334155; }
+.adm-page .text-gray-400, .adm-page .text-xs.text-gray-400 { color: #94a3b8; }
+.adm-page .text-gray-500 { color: #64748b; }
+html.dark .adm-page > .bg-white.rounded-xl.shadow-sm {
+    background: linear-gradient(135deg, rgba(30,41,59,0.6), rgba(15,23,42,0.5));
+    border-color: rgba(71,85,105,0.4);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+}
+html.dark .adm-page input[class*="border"], html.dark .adm-page select[class*="border"], html.dark .adm-page textarea[class*="border"] {
+    background-color: rgba(15,23,42,0.6) !important; border-color: rgba(71,85,105,0.5) !important; color: #e2e8f0 !important;
+}
+html.dark .adm-page .text-gray-500, html.dark .adm-page .text-xs.text-gray-400, html.dark .adm-page .text-gray-400 { color: #94a3b8 !important; }
+html.dark .adm-page h3.text-sm.font-bold { color: #e2e8f0; }
+html.dark .adm-page .border.rounded-lg.p-4, html.dark .adm-page .border.rounded-lg.p-3 { background-color: rgba(51,65,85,0.5) !important; border-color: rgba(100,116,139,0.35) !important; }
+html.dark .adm-page .bg-gray-50 { background-color: rgba(51,65,85,0.55) !important; border-color: rgba(100,116,139,0.3) !important; }
+html.dark .adm-page .bg-yellow-50 { background: rgba(66,54,20,0.5) !important; border-color: rgba(180,144,59,0.4) !important; }
+html.dark .adm-page .text-yellow-700 { color: #fcd34d !important; }
+html.dark .adm-page .bg-blue-100, html.dark .adm-page .bg-red-100 { color: #e2e8f0; }
+html.dark .adm-page button[class*="bg-blue-50"] { background-color: rgba(30,58,138,0.35) !important; color: #93c5fd !important; }
+html.dark .adm-page button[class*="bg-red-50"] { background-color: rgba(136,19,55,0.3) !important; color: #fca5a5 !important; }
+html.dark .adm-page button[class*="bg-gray-200"], html.dark .adm-page button[class*="bg-gray-100"] { background-color: rgba(51,65,85,0.6) !important; color: #cbd5e1 !important; }
+html.dark .adm-page .bg-blue-50 { background-color: rgba(30,58,138,0.35) !important; border-color: rgba(59,130,246,0.3) !important; }
 </style>
 </head>
 <body class="bg-gray-100 p-2 sm:p-4">
@@ -5003,7 +5177,7 @@ div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-ba
                     <img src="/icon-192.png" alt="" class="w-8 h-8 rounded-lg">
                 </div>
                 <div>
-                    <h1 class="text-2xl font-bold text-slate-800 tracking-tight">Ayabot 管理后台</h1>
+                    <h1 class="text-2xl font-bold text-slate-800 tracking-tight">Ayabot-Enhanced 管理后台</h1>
                     <p class="text-xs text-slate-400 mt-0.5">Bilibili 直播间机器人控制台</p>
                 </div>
             </div>
@@ -6407,7 +6581,7 @@ div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-ba
 
         <!-- 弹幕记录 -->
         <div v-if="roomSubTab==='danmaku'" class="max-w-full sm:max-w-4xl mx-auto">
-            <div class="bg-white p-4 sm:p-6 rounded-xl shadow-sm space-y-4">
+            <div class="dm-page bg-white p-4 sm:p-6 rounded-xl shadow-sm space-y-4">
                 <div class="flex items-center justify-between">
                     <h2 class="gb-card-title text-lg font-bold">💬 弹幕记录</h2>
                     <div class="flex items-center gap-2">
@@ -6662,7 +6836,7 @@ div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-ba
 <!-- ══════ B站账号管理（已合并到 用户管理） ══════ -->
 
 <!-- ══════ 全局配置 ══════ -->
-<div v-if="tab==='global'" class="max-w-3xl mx-auto">
+<div v-if="tab==='global'" class="adm-page max-w-3xl mx-auto">
     <div class="bg-white p-6 rounded-xl shadow-sm space-y-4">
         <h2 class="page-title">⚙️ 全局配置</h2>
         <div class="text-sm space-y-2">
@@ -6760,7 +6934,7 @@ div[class*="fixed inset-0 bg-black/40"] { backdrop-filter: blur(6px); -webkit-ba
 </div>
 
 <!-- ══════ 用户管理 ══════ -->
-<div v-if="tab==='users'" class="max-w-full sm:max-w-3xl mx-auto px-2 sm:px-0">
+<div v-if="tab==='users'" class="adm-page max-w-full sm:max-w-3xl mx-auto px-2 sm:px-0">
     <div class="bg-white p-4 sm:p-6 rounded-xl shadow-sm space-y-4">
         <div class="flex items-center justify-between">
             <h2 class="page-title">👥 用户管理</h2>
@@ -7477,8 +7651,8 @@ createApp({
                 hasUpdate: !!j.has_update,
                 current: j.current,
                 latest: j.latest,
-                url: j.page_url || 'https://github.com/yujianke100/ayabot/releases',
-                changelogUrl: j.page_url || 'https://github.com/yujianke100/ayabot/releases',
+                url: j.page_url || 'https://github.com/MildewD/Ayabot-Enhanced/releases',
+                changelogUrl: j.page_url || 'https://github.com/MildewD/Ayabot-Enhanced/releases',
                 downloads: j.downloads || [],
                 recommended: j.recommended || null,
                 metaSource: j.meta_source || '',
@@ -7526,7 +7700,7 @@ createApp({
                 updateChecking.value = false;
                 // 兜底：老版本/离线环境仍直接问 GitHub
                 try {
-                    const r2 = await fetch('https://api.github.com/repos/yujianke100/ayabot/releases/latest', {
+                    const r2 = await fetch('https://api.github.com/repos/MildewD/Ayabot-Enhanced/releases/latest', {
                         signal: AbortSignal.timeout(8000)
                     });
                     if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
@@ -7534,13 +7708,13 @@ createApp({
                     const latest = (j2.tag_name || '').replace(/^v/i, '');
                     const verEl = document.querySelector('[data-ayabot-version]');
                     const current = (verEl ? verEl.getAttribute('data-ayabot-version') : '0').replace(/^v/i, '');
-                    const asset = `https://github.com/yujianke100/ayabot/releases/download/v${latest}/Ayabot-latest.exe`;
+                    const asset = `https://github.com/MildewD/Ayabot-Enhanced/releases/download/v${latest}/Ayabot-latest.exe`;
                     updateData.value = {
                         hasUpdate: latest.localeCompare(current, undefined, {numeric: true}) > 0,
                         current: 'v' + current,
                         latest: 'v' + latest,
-                        url: j2.html_url || 'https://github.com/yujianke100/ayabot/releases',
-                        changelogUrl: 'https://github.com/yujianke100/ayabot/releases/tag/v' + latest,
+                        url: j2.html_url || 'https://github.com/MildewD/Ayabot-Enhanced/releases',
+                        changelogUrl: 'https://github.com/MildewD/Ayabot-Enhanced/releases/tag/v' + latest,
                         downloads: [{name: 'GitHub', url: asset, ok: true}],
                         recommended: {name: 'GitHub', url: asset, ok: true},
                         metaSource: 'GitHub（前端直连）',
@@ -9065,7 +9239,7 @@ createApp({
         loadAccounts();
 
         // ── 动态标题 ──
-        document.title = 'Ayabot 直播间机器人';
+        document.title = 'Ayabot-Enhanced 直播间机器人';
 
         // ── General Config ──
         async function loadGeneralConfig() {
@@ -10264,7 +10438,58 @@ INDEX_HTML = INDEX_HTML.replace("__AYABOT_VERSION__", _APP_VERSION)
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
+    """根路径 = 新版后台。
+
+    2026-11-08 起默认入口换成 v2：直接打开 WebUI 就是新版，不用再手输 /v2。
+    旧版改为 `/classic`（`/v1` 同样可用），功能一行未改，随时可切回对照。
+    """
+    return RedirectResponse(url="/v2", status_code=302)
+
+
+@app.get("/classic", response_class=HTMLResponse)
+@app.get("/v1", response_class=HTMLResponse)
+async def index_classic():
+    """旧版后台（原 `/` 的那份页面）。
+
+    保留完整功能，仅换了个路径；代码与产物都没动。给「新版暂时不合意」留一条退路。
+    """
     return INDEX_HTML
+
+
+@app.get("/v2", response_class=HTMLResponse)
+async def index_v2():
+    """新版后台（v2）。
+
+    与旧版 `/` 并存、互不影响：两者没有任何共用代码。
+    页面本体由 `scripts/build_ui_v2.py` 从 `app/web/ui_v2_src/` 构建成
+    `app/web/ui_v2.py` 里的 `UI_V2_HTML` 常量（exe 打包时 `--add-data app` 会一并带上）。
+
+    这里按文件 mtime 自动重载：开发期重新构建后刷新页面即可看到新版，
+    Python 不会把首次 import 的结果一直缓存住。
+    """
+    try:
+        import importlib
+        import app.web.ui_v2 as ui_v2
+
+        path = Path(ui_v2.__file__)
+        mtime = path.stat().st_mtime
+        if _UI_V2_MTIME[0] != mtime:
+            ui_v2 = importlib.reload(ui_v2)
+            _UI_V2_MTIME[0] = mtime
+        html = ui_v2.UI_V2_HTML
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("ui_v2 载入失败")
+        return HTMLResponse(
+            "<!DOCTYPE html><meta charset='utf-8'><body style='font-family:sans-serif;padding:32px'>"
+            "<h1>新版页面尚未构建</h1>"
+            "<p>请先运行：<code>python scripts/build_ui_v2.py</code></p>"
+            f"<p style='color:#888'>{type(exc).__name__}: {exc}</p>"
+            "<p><a href='/'>返回旧版后台</a></p></body>",
+            status_code=200,
+        )
+    resp = HTMLResponse(html)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.get("/favicon.ico")

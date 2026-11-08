@@ -1201,28 +1201,28 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
   if (params.get('live') === '1') return;
   window.AYA_MOCK = true;
   var ROOMS = [
-    { room_id: '22758799', anchor_uid: 13951554, room_display_id: 22758799, room_name: 'Hana路过', bot_name: 'ayabot2275', status: 'running', port: 19811, account_uid: '3546940769831254', account_nick: '路牌', auth_status: 'ok', auth_reason: '', heartbeat_age: 3, heartbeat: { ts: Math.floor(Date.now() / 1000) - 3, live_status: 1, queued: 0 }, recent_crash: false },
-    { room_id: '88201041', anchor_uid: 8820104, room_display_id: 88201041, room_name: '深夜电台', bot_name: 'ayabot8820', status: 'running', port: 19812, account_uid: '3546940769831254', account_nick: '路牌', auth_status: 'ok', auth_reason: '', heartbeat_age: 9, heartbeat: { ts: Math.floor(Date.now() / 1000) - 9, live_status: 1, queued: 17 }, recent_crash: false },
-    { room_id: '10243390', anchor_uid: 10243390, room_display_id: 10243390, room_name: '周末茶话会', bot_name: 'ayabot1024', status: 'running', port: 19813, account_uid: '', account_nick: '', auth_status: 'needs_login', auth_reason: 'Cookie 已过期', heartbeat_age: 41, heartbeat: { ts: Math.floor(Date.now() / 1000) - 41 }, recent_crash: true, crash_info: { reason: '连接被重置', exit_code: 1, ts: Math.floor(Date.now() / 1000) - 300 } },
-    { room_id: '55102883', anchor_uid: 5510288, room_display_id: 55102883, room_name: '晨间新闻', bot_name: 'ayabot5510', status: 'stopped', port: 19814, account_uid: '3546940769831254', account_nick: '路牌', auth_status: 'ok', heartbeat_age: 5400, recent_crash: false }
+    { room_id: '900001', anchor_uid: 900001, room_display_id: 900001, room_name: '测试001', bot_name: 'demo-bot-001', status: 'running', port: 19001, account_uid: '900001', account_nick: '测试账号001', auth_status: 'ok', auth_reason: '', heartbeat_age: 3, heartbeat: { ts: Math.floor(Date.now() / 1000) - 3, live_status: 1, queued: 0 }, recent_crash: false },
+    { room_id: '900002', anchor_uid: 900002, room_display_id: 900002, room_name: '测试002', bot_name: 'demo-bot-002', status: 'running', port: 19002, account_uid: '900001', account_nick: '测试账号001', auth_status: 'ok', auth_reason: '', heartbeat_age: 9, heartbeat: { ts: Math.floor(Date.now() / 1000) - 9, live_status: 1, queued: 17 }, recent_crash: false },
+    { room_id: '900003', anchor_uid: 900003, room_display_id: 900003, room_name: '测试003', bot_name: 'demo-bot-003', status: 'running', port: 19003, account_uid: '', account_nick: '', auth_status: 'needs_login', auth_reason: 'Cookie 已过期（示例）', heartbeat_age: 41, heartbeat: { ts: Math.floor(Date.now() / 1000) - 41 }, recent_crash: true, crash_info: { reason: '连接被重置（示例）', exit_code: 1, ts: Math.floor(Date.now() / 1000) - 300 } },
+    { room_id: '900004', anchor_uid: 900004, room_display_id: 900004, room_name: '测试004', bot_name: 'demo-bot-004', status: 'stopped', port: 19004, account_uid: '900001', account_nick: '测试账号001', auth_status: 'ok', heartbeat_age: 5400, recent_crash: false }
   ];
   var RANKING = [
-    { uid: 12003, uname: '不吃香菜', total: 486.5, total_profit: 42.1 },
-    { uid: 99881, uname: '夜航船', total: 312.0, total_profit: 28.4 },
-    { uid: 77120, uname: '橘子汽水', total: 208.8, total_profit: 19.0 },
-    { uid: 43321, uname: '小满', total: 150.0, total_profit: 12.5 },
-    { uid: 90117, uname: '海边的卡夫卡', total: 96.5, total_profit: 8.0 },
-    { uid: 66712, uname: '拿铁不加糖', total: 44.0, total_profit: 3.2 }
+    { uid: 910001, uname: '测试观众001', total: 486.5, total_profit: 42.1 },
+    { uid: 910002, uname: '测试观众002', total: 312.0, total_profit: 28.4 },
+    { uid: 910003, uname: '测试观众003', total: 208.8, total_profit: 19.0 },
+    { uid: 910004, uname: '测试观众004', total: 150.0, total_profit: 12.5 },
+    { uid: 910005, uname: '测试观众005', total: 96.5, total_profit: 8.0 },
+    { uid: 910006, uname: '测试观众006', total: 44.0, total_profit: 3.2 }
   ];
   var DM = [];
   (function () {
-    var who = ['不吃香菜', '夜航船', '橘子汽水', '小满', '海边的卡夫卡', '拿铁不加糖', '路人甲'];
+    var who = ['测试观众001', '测试观众002', '测试观众003', '测试观众004', '测试观众005', '测试观众006', '测试观众007'];
     var txt = ['这也太可爱了吧', '主播今天嗓子好点没', '点歌！', '来了来了', '第一个！', '哈哈哈哈哈哈', '刚下班，赶上了', '这个盲盒我开过', '签到打卡'];
-    for (var i = 0; i < 60; i++) DM.push({ id: i, ts: Math.floor(Date.now() / 1000) - (60 - i) * 37, uid: 10000 + (i % 7) * 11, uname: who[i % who.length], text: txt[i % txt.length] });
+    for (var i = 0; i < 60; i++) DM.push({ id: i, ts: Math.floor(Date.now() / 1000) - (60 - i) * 37, uid: 910001 + (i % 7), uname: who[i % who.length], text: txt[i % txt.length] });
   })();
   function cfg() {
     return {
-      bot_name: 'ayabot2275', room_display_id: 22758799, anchor_uid: 13951554,
+      bot_name: 'demo-bot-001', room_display_id: 900001, anchor_uid: 900001,
       cooldown: { welcome_user_seconds: 600, thanks_user_seconds: 0 },
       rate_limit: { send_interval_seconds: 1.2, retry_count: 2, max_queue_size: 50, reply_delay_seconds: 1 },
       runtime: { poll_interval_seconds: 20, timezone: 'Asia/Shanghai', log_level: 'INFO' },
@@ -1260,15 +1260,15 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
       },
       llm: {
         enabled: true, provider: 'openai', api_key: 'sk-••••••••', base_url: 'https://api.siliconflow.cn/v1',
-        model: 'deepseek-ai/DeepSeek-V4.1-Flash', wake_word: '路牌', temperature: 0.7, top_p: 0.9, max_tokens: 150,
-        system_prompt: '你是路牌，一个喜欢阴阳怪气怼人的虚拟主播助手。所有回复必须控制在40字以内。',
+        model: 'deepseek-ai/DeepSeek-V4.1-Flash', wake_word: '测试唤醒词', temperature: 0.7, top_p: 0.9, max_tokens: 150,
+        system_prompt: '你是测试助手，一个用于演示界面的虚拟主播助手。所有回复必须控制在40字以内。（测试数据）',
         context: { enabled: true, mode: 'isolated', content: 'llm_only', max_messages: 10 }
       }
     };
   }
   var TEMPLATES = { llm: [{ name: '怼人助手', data: { system_prompt: '你是一个毒舌助手' } }], bot: [{ name: '深夜档', data: { features: { periodic_message_interval_seconds: 300 } } }] };
-  var USERS = [{ username: 'ayabot', role: 'admin', allowed_rooms: [] }, { username: 'hana', role: 'user', allowed_rooms: ['22758799'] }];
-  var ACCOUNTS = [{ uid: '3546940769831254', nickname: '路牌', has_credential: true, linked_rooms: [{ room_id: '22758799', room_name: 'Hana路过' }] }];
+  var USERS = [{ username: 'admin001', role: 'admin', allowed_rooms: [] }, { username: 'user002', role: 'user', allowed_rooms: ['900001'] }];
+  var ACCOUNTS = [{ uid: '900001', nickname: '测试账号001', has_credential: true, linked_rooms: [{ room_id: '900001', room_name: '测试001' }, { room_id: '900002', room_name: '测试002' }] }];
   var STATS = { total: 8412, users: 613, top: RANKING.slice(0, 5).map(function (r) { return { uname: r.uname, n: 60 - RANKING.indexOf(r) * 8 }; }), hourly: [2, 1, 0, 0, 0, 1, 3, 9, 14, 11, 7, 6, 18, 26, 31, 24, 20, 34, 42, 38, 29, 21, 12, 5] };
 
   function j(data, status) {
@@ -1289,7 +1289,26 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
     if (path === '/api/rooms') return j({ rooms: ROOMS });
     if (/^\/api\/rooms\/[^/]+\/config$/.test(path)) return j(cfg());
     if (/^\/api\/rooms\/[^/]+\/ranking$/.test(path)) return j({ ranking: RANKING });
-    if (/^\/api\/rooms\/[^/]+\/log$/.test(path)) return j({ log: '2026-11-08 04:38:12 INFO   [room] 收到弹幕 不吃香菜: 这也太可爱了吧\n2026-11-08 04:38:15 INFO   [llm]  命中唤醒词，请求 DeepSeek\n2026-11-08 04:38:16 WARN   [queue] 发送间隔限制，排队中 (17)\n2026-11-08 04:38:17 INFO   [send]  发送: 是啊，吃什么。' });
+    if (/^\/api\/rooms\/[^/]+\/export_all$/.test(path)) {
+      var GIFTS = ['测试礼物A', '测试礼物B', '测试礼物C', '测试礼物D', '测试礼物E'];
+      var out = [];
+      for (var gi = 0; gi < 24; gi++) {
+        out.push({
+          id: gi,
+          uid: 910001 + (gi % 6),
+          uname: '测试观众' + String((gi % 6) + 1).padStart(3, '0'),
+          gift_name: GIFTS[gi % GIFTS.length],
+          gift_num: (gi % 5) + 1,
+          actual_value: 5 + (gi % 7) * 3,
+          is_blind_box: gi % 4 === 0 ? 1 : 0,
+          guard_level: (gi % 6 === 0) ? 3 : 0,
+          ts: Math.floor(Date.now() / 1000) - gi * 600,
+          avatar: '', gift_icon: ''
+        });
+      }
+      return j(out);
+    }
+    if (/^\/api\/rooms\/[^/]+\/log$/.test(path)) return j({ log: '2026-11-08 04:38:12 INFO   [room] 收到弹幕 测试观众001: 这是一条测试弹幕（示例）\n2026-11-08 04:38:15 INFO   [llm]  命中唤醒词，请求模型\n2026-11-08 04:38:16 WARN   [queue] 发送间隔限制，排队中 (17)\n2026-11-08 04:38:17 INFO   [send]  发送: 这是机器人回复（示例）' });
     if (/^\/api\/rooms\/[^/]+\/all_dates$/.test(path)) return j({ dates: ['2026-11-08', '2026-11-07', '2026-11-06'] });
     if (path === '/api/danmaku_log') return j({ items: DM.slice(-40).reverse() });
     if (path === '/api/danmaku_stats') return j({ stats: STATS });
@@ -1301,13 +1320,13 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
     if (path === '/api/admin/users') return j({ users: USERS });
     if (path === '/api/bili_accounts') return j({ accounts: ACCOUNTS });
     if (path === '/api/bili_accounts/status') return j({ status: 'waiting', scanned: false });
-    if (path === '/api/bili_accounts/save') return j({ ok: true, uid: '3546940769831254', nickname: '路牌' });
+    if (path === '/api/bili_accounts/save') return j({ ok: true, uid: '900001', nickname: '测试账号001' });
     if (/^\/api\/bili_accounts\/[^/]+\/verify$/.test(path)) return j({ ok: true, valid: true });
     if (/^\/api\/bili_accounts\/[^/]+\/nickname$/.test(path)) return j({ ok: true });
     if (path === '/api/update/check') return j({ has_update: false, latest: '1.2.5', current: '1.2.5' });
     if (/^\/api\/rooms\/[^/]+\/api_config$/.test(path)) return j({ enabled: true, api_token: 'ay_8f3c1d9e7b2a4560', api_url: 'http://127.0.0.1:19811' });
-    if (path === '/api/bilibili/user_info') return j({ name: '示例主播', mid: 13951554, face: '' });
-    if (/^\/api\/rooms\/[^/]+\/guards$/.test(path)) return j({ guards: [{ uid: 12003, uname: '不吃香菜', guard_level: 3, months: 6, ts: Math.floor(Date.now() / 1000) - 86400 }] });
+    if (path === '/api/bilibili/user_info') return j({ name: '测试主播001', mid: 900001, face: '' });
+    if (/^\/api\/rooms\/[^/]+\/guards$/.test(path)) return j({ guards: [{ uid: 910001, uname: '测试观众001', guard_level: 3, months: 6, ts: Math.floor(Date.now() / 1000) - 86400 }] });
     if (method === 'POST' || method === 'PUT' || method === 'DELETE') return j({ ok: true });
     return j({});
   };
@@ -6284,6 +6303,10 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
         root = node;
         render();
         loadRoom();
+        /* 深链直接进「礼物导出」时，先把可导出数据载入 —— 否则该页初始 exp.phase='idle'
+         * 只显示一句「先在日历里选日期」，用户会以为没数据（实际是没加载）。
+         * 排行视图同理：它自带 idle→loadRanking 的时机，这里只补 export。 */
+        if (tab === 'export' && exp.phase === 'idle') loadExport();
       },
       unmount: function () {
         if (timer) { clearInterval(timer); timer = 0; }

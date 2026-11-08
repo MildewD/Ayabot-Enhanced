@@ -26,6 +26,18 @@
 
 ![房间控制台](docs/screenshots/03-room-detail.png)
 
+**房间控制台 · 礼物排行** — 按日期区间看每位观众的礼物总额与净收益，右侧是 TOP 排行分布。与上舰记录共用同一套日历。
+
+![礼物排行](docs/screenshots/08-ranking.png)
+
+**房间控制台 · 礼物导出** — 选出要导出的区间，页面直接告诉你「可导出多少条 / 多少人 / 总额」；点「导出 PNG 图」才生成并保存，不会自动写磁盘。
+
+![礼物导出](docs/screenshots/09-export.png)
+
+**导出的成品图** — 三列卡片、每张最多 60 位观众，深色背景、金额可关；长图自动分页命名。
+
+![导出的 PNG 成品](docs/screenshots/10-export-png.png)
+
 **实时弹幕** — 按房间、日期、关键词筛弹幕；右侧是逐小时分布与 TOP 发言者。
 
 ![实时弹幕](docs/screenshots/04-danmaku.png)

@@ -6160,6 +6160,10 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
         root = node;
         render();
         loadRoom();
+        /* 深链直接进「礼物导出」时，先把可导出数据载入 —— 否则该页初始 exp.phase='idle'
+         * 只显示一句「先在日历里选日期」，用户会以为没数据（实际是没加载）。
+         * 排行视图同理：它自带 idle→loadRanking 的时机，这里只补 export。 */
+        if (tab === 'export' && exp.phase === 'idle') loadExport();
       },
       unmount: function () {
         if (timer) { clearInterval(timer); timer = 0; }

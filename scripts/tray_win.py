@@ -23,6 +23,8 @@ import asyncio
 import json
 import logging
 import os
+import re
+import shutil
 import socket
 import sys
 import threading
@@ -54,7 +56,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── 端口 ──
 _PORT_FILE = DATA_DIR / "port.txt"
-_DEFAULT_PORT = 19810
+_DEFAULT_PORT = 19811  # 默认端口（用户要求：启动后自动打开 http://localhost:19811/）
 
 
 def _read_port() -> int:
@@ -694,6 +696,306 @@ def _unblock_self() -> None:
         logger.debug("unblock self failed: %s", exc)
 
 
+def _first_run_password_file() -> Path | None:
+    """找出「需要展示给用户的初始密码文件」。
+
+    只在**本次启动刚刚生成**随机密码时才弹（判据：文件 mtime 在最近 2 分钟内）。
+    这是 B 方案（2026-11-22 用户选定）的配套：
+      - 老用户升级 → 密码不变 → 不生成新提示文件 → 不打扰；
+      - 全新安装 → 生成随机密码 + 该文件 → 弹出来让用户看到。
+    早期实现还附加了「users.json 里有账号用 123456 也弹」的条件，那是 v2 逻辑
+    （把老密码自动换随机密码）遗留的；B 方案下老用户密码不动，弹了反而误导。
+    """
+    p = DATA_DIR / "data" / "初始密码.txt"
+    if not p.exists():
+        return None
+    try:
+        if time.time() - p.stat().st_mtime < 120:
+            return p
+    except OSError:
+        pass
+    return None
+
+
+def _show_password_file(path: Path) -> None:
+    """用系统默认程序（记事本）打开初始密码文件，让用户能立刻看到账号密码。"""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # type: ignore[attr-defined]
+        else:
+            import subprocess
+
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen([opener, str(path)])
+        logger.info("initial password file opened: %s", path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not open password file: %s", exc)
+
+
+def _should_skip_existing(dst: Path, src: Path) -> bool:
+    """目标已存在同名文件时，判断该不该跳过（保留目标）。
+
+    为什么不能一律"目标优先"（踩过的坑，2026-11-22）：
+      用户从源码版切到 EXE 版时，EXE 目录里往往已经有一个**早期测试留下的**
+      `bot.db`（几百 KB、几十条记录），而源码版里是**几个月的真实数据**（MB 级、
+      上万条）。若一律"不覆盖"，真实数据就会被永远封在旧目录里，用户看到的
+      是"迁移了但没有房间数据"——比覆盖还糟。
+
+    ⚠️ **另一个更严重的坑（同一天踩的）**：SQLite 的 `bot.db` / `bot.db-wal` /
+    `bot.db-shm` 是**一组**，必须同进同出。早期实现只对 `*.db` 做了大小比较，
+    `*.db-wal` 却按"目标已存在就跳过"处理 → 主库换成了新的、WAL 留着旧的，
+    SQLite 打开直接 `database disk image is malformed`，用户以为"数据全没了"。
+    （实际主库是好的，只是配错 WAL；换回正确的 4.1MB WAL 后 14042 条全部恢复。）
+
+    ⚠️ **第三个坑（同日）**：`config.yaml` 是**全局/房间配置文件**，早期一律
+    "目标已存在就跳过"，导致用户从源码版切到 EXE 版后**机器人的 API Key、
+    模型、关键词回复、定时消息全都还是出厂默认值**（用户报"我的机器人配置
+    好像没迁移过来"）。所以配置类文件必须**按内容新旧判断**，不能一律跳过。
+
+    规则（只针对已知数据文件，宁保守不激进）：
+      - **SQLite 数据库**（*.db）：源明显更大（≥1.5 倍且至少大 64KB）→ 用源替换；
+        否则跳过（避免用空库冲掉现有数据）。
+      - **WAL/SHM（*.db-wal / *.db-shm）**：**永远跟随主库**。
+        调用方保证：主库决定用源时，配套的 wal/shm 一起用源（本函数返回 False）；
+        主库决定保留目标时，配套的 wal/shm 也保留（返回 True）。
+        这样绝不会出现"新主库 + 旧 WAL"的错配。
+      - **配置文件 config.yaml**：源文件**更新（mtime 更晚）且不是出厂模板**时采用源。
+        判据：
+          ① 源 mtime 比目标晚（用户确实改过）
+          ② 且源里有实质配置（`llm.api_key` 非空 / `llm.enabled=true` / 或文件明显更大）
+        这样源码版里精心调过的 API Key、模型、关键词、定时消息能带过来，
+        而不会被 EXE 侧那份出厂默认配置挡住。
+      - **users.json 等状态类 JSON**：一律跳过（新程序可能已写入随机密码，覆盖会丢密码）。
+        `templates.json` 例外：模板库是用户资产，源更新则采用源。
+      - 其它文件：沿用"目标优先"（跳过）。
+    """
+    name_lower = dst.name.lower()
+    try:
+        dst_size = dst.stat().st_size
+        src_size = src.stat().st_size
+        dst_mtime = dst.stat().st_mtime
+        src_mtime = src.stat().st_mtime
+    except OSError:
+        return True  # 拿不到大小就保守跳过
+
+    if name_lower.endswith((".db", ".sqlite", ".sqlite3")):
+        # 源库显著更大 → 认为它才是真数据，替换
+        if src_size >= 64 * 1024 and src_size >= dst_size * 1.5:
+            return False
+        return True
+
+    # 配置文件：源更新且有实质内容 → 采用源（否则用户调的 API Key 全丢）
+    if name_lower in ("config.yaml", "config.yml"):
+        if src_mtime <= dst_mtime:
+            return True  # 源不比目标新，保留目标
+        try:
+            src_text = src.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return True
+        # 可靠判据（不看文件大小 —— 出厂模板加上注释反而可能更大，那个启发式会误判）：
+        #   ① api_key 有实际值（`api_key: sk-xxx`，而不是 `api_key: ''` / `api_key:`）
+        #   ② 或存在 `enabled: true`
+        #   ③ 或含用户自定义痕迹（关键词规则 / 定时消息文案 / 自定义签文）
+        has_api_key = bool(
+            re.search(r"^\s*api_key:\s*[\"']?[A-Za-z0-9_\-]{8,}", src_text, re.M)
+        )
+        has_enabled = bool(re.search(r"^\s*enabled:\s*true\s*$", src_text, re.M | re.I))
+        has_custom = bool(
+            re.search(r"^\s*(keyword_reply|periodic_messages_list|custom_fortunes):", src_text, re.M)
+        )
+        has_real_cfg = has_api_key or has_enabled or has_custom
+        return not has_real_cfg
+
+    # 模板库是用户资产：源更新则采用源
+    if name_lower == "templates.json":
+        return src_mtime <= dst_mtime
+
+    if name_lower.endswith(".json"):
+        return True
+
+    return True
+
+
+def _db_family_base(name: str) -> str | None:
+    """若这是 SQLite 的配套文件（-wal / -shm），返回主库文件名；否则 None。
+
+    用于保证「主库决定用源 → wal/shm 也用源」的成对移动。
+    """
+    low = name.lower()
+    for suffix in ("-wal", "-shm"):
+        if low.endswith(suffix):
+            return name[: -len(suffix)]
+    return None
+
+
+
+def _legacy_data_candidates() -> list[Path]:
+    """列出可能藏着「旧版数据」的目录（按优先级）。
+
+    用户的诉求（2026-11-22）：
+      「EXE 运行的时候会创建数据文件夹，然后检测旧版的存储的路径，
+        如果有文件就移动到新的数据文件夹里合并。」
+
+    哪些算「旧版」：
+      1. 环境变量 AYABOT_LEGACY_DATA 显式指定（用户手工兜底）；
+      2. **exe 所在目录及其父目录**——最典型的便携用法：把 data/rooms 放 exe 旁边；
+      3. **源码运行目录**（开发者从 Ayabot-main 跑过源码版，数据就在那儿）。
+         冻结模式下 __file__ 指向临时解包目录（_MEIxxxx），**不能**用它推源码目录，
+         所以源码候选只在非冻结时加入。
+
+    只返回「看起来像数据根」的目录，避免把空目录当旧版。
+    """
+    cands: list[Path] = []
+    env = os.environ.get("AYABOT_LEGACY_DATA")
+    if env:
+        cands.append(Path(env))
+
+    frozen = getattr(sys, "frozen", False)
+    if frozen:
+        try:
+            exe_dir = Path(sys.executable).parent
+            cands.append(exe_dir)
+            cands.append(exe_dir.parent)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        # 源码模式：从本文件往上找带 app/ 的项目根
+        try:
+            here = Path(__file__).resolve().parent
+            for up in (here, here.parent, here.parent.parent):
+                if (up / "app").is_dir():
+                    cands.append(up)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+    return cands
+
+
+def _migrate_legacy_data() -> None:
+    """把旧版数据**移动**到当前 DATA_DIR 并合并（不覆盖已有文件）。
+
+    合并规则（重要，宁少勿错）：
+      - 目标已存在的文件多数**跳过**（保留目标，避免把新密码/新状态冲掉）；
+      - **例外：SQLite 数据库**若源明显更大（≥1.5 倍且至少 64KB）→ 认为源才是真数据，
+        用源替换，替换前把目标备份成 `<名字>.premigrate_<时间戳>` 以便回退。
+        （踩过的坑：EXE 目录里常有早期测试留下的几百 KB 小库，而源码版是几个月的
+        上万条真实记录；一律跳过会导致用户"迁移了但看不到数据"。）
+      - `users.json` 等 JSON 一律跳过（新程序可能已写入随机密码，覆盖会丢密码）；
+      - 目录递归创建，逐文件搬运；
+      - 搬完的旧文件删除（用户明确要求"**移动**"），顺手删掉空目录；
+      - 整段用 try 包住，任何失败只记日志不阻断启动（数据迁移失败不至于让程序起不来）。
+    """
+    moved = skipped = 0
+    sources: list[str] = []
+    try:
+        target = DATA_DIR.resolve()
+        for root in _legacy_data_candidates():
+            try:
+                src = root.resolve()
+            except OSError:
+                continue
+            if src == target or not src.is_dir():
+                continue
+            # 候选目录里必须是"像一个 Ayabot 数据根"：有 data/ 或 rooms/ 或 config.yaml
+            looks_like_data = any(
+                (src / name).exists() for name in ("data", "rooms", "config.yaml", "accounts")
+            )
+            if not looks_like_data:
+                continue
+            # 若候选其实就是当前 DATA_DIR 的父级（例如 exe 放在 Ayabot\ 里），跳过自身
+            if target.parent == src or str(target).startswith(str(src) + os.sep):
+                continue
+
+            logger.info("legacy data found: %s", src)
+            migrated_here = 0
+            for item in src.iterdir():
+                # 只搬数据类条目，不搬 exe/源码/日志等杂物
+                if item.name not in {"data", "rooms", "accounts", "config.yaml"}:
+                    continue
+                try:
+                    if item.is_dir():
+                        # 先决定每个主库「用源还是用目标」，让配套的 -wal/-shm 跟随它。
+                        # 否则会出现「新主库 + 旧 WAL」→ SQLite 报 database disk image is malformed。
+                        db_family_decision: dict[str, bool] = {}
+                        for f in item.rglob("*"):
+                            if not f.is_file():
+                                continue
+                            if _db_family_base(f.name) is None and f.name.lower().endswith(
+                                (".db", ".sqlite", ".sqlite3")
+                            ):
+                                dst_probe = target / f.relative_to(src)
+                                if dst_probe.exists():
+                                    db_family_decision[f.name] = _should_skip_existing(dst_probe, f)
+
+                        for f in item.rglob("*"):
+                            if not f.is_file():
+                                continue
+                            rel = f.relative_to(src)
+                            dst = target / rel
+                            if dst.exists():
+                                base = _db_family_base(f.name)
+                                if base is not None:
+                                    # 配套文件：严格跟随主库的决定（主库用源 → 我也用源）
+                                    skip = db_family_decision.get(base, True)
+                                else:
+                                    skip = _should_skip_existing(dst, f)
+                                if skip:
+                                    skipped += 1
+                                    continue
+                                # 替换前把目标备份到 .premigrate_<时间戳>，可回退
+                                try:
+                                    stamp = time.strftime("%Y%m%d_%H%M%S")
+                                    backup = dst.with_name(dst.name + f".premigrate_{stamp}")
+                                    shutil.copy2(str(dst), str(backup))
+                                    logger.info("replacing %s (target %d B < source %d B), backup=%s",
+                                                dst.name, dst.stat().st_size, f.stat().st_size, backup.name)
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.warning("backup before replace failed: %s", exc)
+                                dst.unlink(missing_ok=True)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(f), str(dst))
+                            moved += 1
+                            migrated_here += 1
+                    else:
+                        dst = target / item.name
+                        if dst.exists() and _should_skip_existing(dst, item):
+                            skipped += 1
+                            continue
+                        if dst.exists():
+                            try:
+                                stamp = time.strftime("%Y%m%d_%H%M%S")
+                                shutil.copy2(str(dst), str(dst.with_name(dst.name + f".premigrate_{stamp}")))
+                            except Exception:  # noqa: BLE001
+                                pass
+                            dst.unlink(missing_ok=True)
+                        target.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(item), str(dst))
+                        moved += 1
+                        migrated_here += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("migrate %s failed: %s", item, exc)
+
+            # 清掉搬空的旧目录（只删空目录，删不掉说明还有东西，安全）
+            try:
+                for sub in sorted(src.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                    if sub.is_dir() and not any(sub.iterdir()):
+                        sub.rmdir()
+            except Exception:  # noqa: BLE001
+                pass
+
+            if migrated_here:
+                sources.append(f"{src} ({migrated_here})")
+
+        if moved or skipped:
+            logger.info(
+                "legacy data migration: moved=%d skipped(exists)=%d from=%s",
+                moved, skipped, "; ".join(sources) or "-",
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("legacy data migration aborted: %s", exc)
+
+
 def main() -> None:
     # 单实例检查
     if not _acquire_lock():
@@ -703,6 +1005,12 @@ def main() -> None:
     _unblock_self()
 
     logger.info("Ayabot starting… data dir: %s", DATA_DIR)
+
+    # 迁移旧版数据：EXE 首次运行时把「exe 同级 / 源码目录」里的 data、rooms、
+    # accounts、config.yaml 移动到自己的数据目录，让用户从源码版切到 EXE 版时数据不丢。
+    # 必须在 _copy_embedded_config 之前跑 —— 否则会先释放一份空模板配置，
+    # 让"目标已存在则不覆盖"的规则把旧配置挡在门外。
+    _migrate_legacy_data()
 
     # 确保 config.yaml 存在（优先嵌入式，降级到 exe 同级）
     cfg_dst = DATA_DIR / "config.yaml"
@@ -715,6 +1023,12 @@ def main() -> None:
 
     # 自动恢复之前运行的房间
     _restore_running_rooms()
+
+    # 首次启动（或从老版本升级上来）时，把自动生成的随机密码摊给用户看 ——
+    # 否则他会不知道密码是什么，只能去翻 data 目录。
+    pw_file = _first_run_password_file()
+    if pw_file is not None:
+        threading.Thread(target=_show_password_file, args=(pw_file,), daemon=True).start()
 
     # 延迟打开浏览器
     threading.Thread(target=_delayed_open_browser, daemon=True).start()

@@ -180,8 +180,8 @@
       items: [
         { p: 'features.danmaku_log_enabled', t: 'switch', label: '弹幕记录', hint: '关掉后不再记新弹幕；已有弹幕不会因此被删除（下面的天数与条数上限都不再生效）' },
         {
-          p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, max: 100000,
-          hint: '按条数封顶：每记一条就删掉最旧的，超出即淘汰。和下面的「保留天数」是两个独立维度，两个上限同时成立（任一为 0 则该维度不限制）'
+          p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, ph: '0（不限制）',
+          hint: '0 = 不限制（默认，只受磁盘空间约束）。填了正数才按条数封顶：每记一条就删掉最旧的。和下面的「保留天数」是两个独立维度，任一为 0 则该维度不限制'
         },
         {
           p: 'features.danmaku_retention_days', t: 'number', label: '弹幕保留天数', min: 0, max: 3650,

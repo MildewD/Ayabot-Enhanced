@@ -50,7 +50,7 @@ AUTH_USER = "ayabot"
 AUTH_PASS = "123456"
 _SESSION_TIMEOUT = 3600
 _HTTP_HOST = "0.0.0.0"
-_HTTP_PORT = int(os.environ.get("AYABOT_PORT", "19810"))
+_HTTP_PORT = int(os.environ.get("AYABOT_PORT", "19811"))
 _DB_PATH = "data/bot.db"
 
 # LLM 配置（可变引用，webui 可保存更新）
@@ -436,22 +436,160 @@ def _save_users(users: dict) -> None:
     p.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _gen_initial_password() -> str:
+    """生成一个口令型随机密码（去掉易混淆字符，只留大小写字母+数字）。"""
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(12))
+
+
+def _initial_password_file() -> Path:
+    """初始密码提示文件的路径（与 users.json 同目录，方便用户找到）。"""
+    return Path(_ROOMS_BASE_DIR).resolve() / "data" / "初始密码.txt"
+
+
+def _write_initial_password(name: str, password: str) -> None:
+    """把初始账号密码写到磁盘上供用户查看，而不是让他去看源码/README。
+
+    设计取舍：早期版本固定默认密码 123456 + must_reset_password 强制修改，
+    结果出现两个问题：
+      ① 关掉改密弹窗就能绕过，但标记仍在 → 每次启动都重新提示，像是坏掉了；
+      ② 分发给多个人时人人都是同一个弱密码 123456。
+    现在改为首次启动生成随机密码并落盘告知，不再强制改密（随机密码本身已足够）。
+    """
+    try:
+        p = _initial_password_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            "Ayabot 后台登录信息\n"
+            "====================\n"
+            f"\n账号：{name}\n密码：{password}\n"
+            "\n登录地址：http://localhost:{port}/\n"
+            "\n说明：\n"
+            "  · 这是首次启动自动生成的随机密码，每台机器都不一样。\n"
+            "  · 登录后建议自行修改（右上角用户名 → 修改密码）。\n"
+            "  · 改完密码后本文件即可删除。\n"
+            "  · 如果忘记密码，删掉同目录下的 users.json 再启动，会重新生成。\n".format(
+                name=name, password=password, port=_HTTP_PORT or 19811
+            ),
+            encoding="utf-8",
+        )
+        logger.info("initial password written to %s", p)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not write initial password file: %s", exc)
+
+
 def _init_users() -> None:
-    """初始化 users.json：创建默认账号但不覆盖已通过 WebUI 修改过的密码。"""
+    """初始化 users.json：创建默认账号但不覆盖已通过 WebUI 修改过的密码。
+
+    版本演进（踩过两轮，见 _write_initial_password 的说明）：
+      v1：固定默认密码 123456 + must_reset_password 强制改密。
+          → 用户关掉弹窗不算改密，每次启动又弹（像坏了）；且所有分发机器共用弱密码。
+      v2：任何 123456 都自动换成随机密码（含已存在的老用户）。
+          → 老用户升级后密码突然变了，虽然会弹记事本告知，但体验是"我的密码失效了"。
+      **v3（当前，用户 2026-11-22 选定 B 方案）**：
+          **只有全新安装才生成随机密码**；users.json 已存在的老用户**一律不动**，
+          保留他们原来的密码（哪怕还是 123456），只是清掉历史遗留的
+          must_reset_password 标记 —— 让它不再每次启动都弹强制改密。
+
+    判据就是"users.json 在调用前是否已经存在"：
+      - 不存在 → 全新安装 → 生成随机密码 + 写提示文件；
+      - 已存在 → 老用户 → 不改密码，只清理过时标记。
+    """
+    users_path = Path(_ROOMS_BASE_DIR).resolve() / _AUTH_CONFIG_PATH
+    is_fresh_install = not users_path.exists()
+
     users = _load_users()
-    default_pw_hash = _hash_password("123456")
+    legacy_hash = _hash_password("123456")
+    changed = False
+    generated: list[tuple[str, str]] = []
+
     # AUTH_USER（config.yaml 管理员账号）不存在则创建
     if AUTH_USER not in users:
-        users[AUTH_USER] = {"password_hash": _hash_password(AUTH_PASS), "role": "admin", "allowed_rooms": []}
-    # ayabot 默认账号不存在则创建
+        # config.yaml 里显式配了非默认密码就用它；否则全新安装生成随机密码
+        if AUTH_PASS and AUTH_PASS != "123456":
+            users[AUTH_USER] = {
+                "password_hash": _hash_password(AUTH_PASS),
+                "role": "admin",
+                "allowed_rooms": [],
+            }
+        elif is_fresh_install:
+            pw = _gen_initial_password()
+            users[AUTH_USER] = {
+                "password_hash": _hash_password(pw),
+                "role": "admin",
+                "allowed_rooms": [],
+            }
+            generated.append((AUTH_USER, pw))
+        else:
+            # 老用户补充账号：沿用配置里的默认密码，不擅自改掉
+            users[AUTH_USER] = {
+                "password_hash": _hash_password(AUTH_PASS or "123456"),
+                "role": "admin",
+                "allowed_rooms": [],
+            }
+        changed = True
+
+    # 内置 ayabot 管理员账号
     if "ayabot" not in users:
-        users["ayabot"] = {"password_hash": default_pw_hash, "role": "admin", "allowed_rooms": [], "must_reset_password": True}
-    else:
-        # ayabot 存在且密码仍是默认 123456 → 补 must_reset_password 标记
-        ayabot = users["ayabot"]
-        if ayabot.get("password_hash") == default_pw_hash and "must_reset_password" not in ayabot:
-            ayabot["must_reset_password"] = True
-    _save_users(users)
+        if is_fresh_install:
+            pw = _gen_initial_password()
+            users["ayabot"] = {
+                "password_hash": _hash_password(pw),
+                "role": "admin",
+                "allowed_rooms": [],
+            }
+            generated.append(("ayabot", pw))
+        else:
+            # 老用户：保持与历史一致（默认密码），不制造意外
+            users["ayabot"] = {
+                "password_hash": legacy_hash,
+                "role": "admin",
+                "allowed_rooms": [],
+            }
+        changed = True
+
+    # 老用户：清掉历史遗留的 must_reset_password 标记（不再每次启动骚扰），
+    # 但**不修改密码** —— 这是 B 方案的核心。
+    if not is_fresh_install:
+        for uname, info in users.items():
+            if isinstance(info, dict) and info.pop("must_reset_password", None) is not None:
+                logger.info("cleared legacy must_reset_password flag for %s", uname)
+                changed = True
+
+    # 全新安装时也可能有历史账号残留（例如用户手工拷了 users.json 但没这标记）——
+    # 那种情况 is_fresh_install 为 False，已在上面处理，这里无需再动。
+
+    if changed:
+        _save_users(users)
+
+    # 首次拿到随机密码时写提示文件（同一次启动里合并账号，避免互相覆盖）
+    if generated:
+        lines = [
+            "Ayabot 后台登录信息",
+            "====================",
+            "",
+            "以下账号的密码是本机自动生成的（每台机器不同）：",
+            "",
+        ]
+        for uname, pw in generated:
+            lines.append(f"  账号：{uname}")
+            lines.append(f"  密码：{pw}")
+            lines.append("")
+        lines.extend([
+            f"登录地址：http://localhost:{_HTTP_PORT or 19811}/",            "",
+            "说明：",
+            "  · 首次启动自动生成随机密码，不会再有强制改密弹窗。",
+            "  · 登录后建议自行修改（右上角用户名 → 修改密码）。",
+            "  · 改完密码后本文件即可删除。",
+            "  · 忘记密码：删掉同目录 users.json 再启动，会重新生成。",
+        ])
+        try:
+            p = _initial_password_file()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            logger.info("initial password written to %s", p)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("could not write initial password file: %s", exc)
 
 
 def _user_role(token: str) -> tuple[str, str, list]:
@@ -5927,8 +6065,8 @@ html.dark .adm-page .bg-blue-50 { background-color: rgba(30,58,138,0.35) !import
                 <div class="text-xs text-gray-400 mb-2">免#指令：开启后可不带 # 使用指令（签到、今日盲盒等） | AI免#：弹幕开头匹配唤醒词即触发AI | 包含关键词：弹幕含唤醒词即触发AI（需AI免#前缀唤醒）</div>
                 <div v-if="roomConfig.features.danmaku_log_enabled" class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <label class="text-xs text-gray-500">弹幕总条数上限
-                        <input type="number" v-model.number="roomConfig.features.danmaku_log_max_entries" min="100" max="100000" class="border p-2 rounded w-full text-sm mt-1">
-                        <span class="text-gray-400 text-[10px]">数据库保留的总条数，超出时自动删除最旧记录，不是单日上限</span>
+                        <input type="number" v-model.number="roomConfig.features.danmaku_log_max_entries" min="0" class="border p-2 rounded w-full text-sm mt-1" placeholder="0 = 不限制">
+                        <span class="text-gray-400 text-[10px]">0 = 不限制（只受磁盘空间约束）；填正数才按条数上限自动淘汰最旧记录，不是单日上限</span>
                     </label>
                     <label class="text-xs text-gray-500">
                         保留天数
@@ -7855,7 +7993,7 @@ createApp({
 
         // General Config
         const cfgHost = ref('0.0.0.0');
-        const cfgPort = ref(19810);
+        const cfgPort = ref(19811);
         const cfgRoomId = ref(0);
         const cfgAnchorUid = ref(0);
         const cfgWelcomeCd = ref(600);
@@ -9250,7 +9388,7 @@ createApp({
                 const data = await res.json();
                 if (data.error) return;
                 cfgHost.value = data.web_ui?.host || '0.0.0.0';
-                cfgPort.value = data.web_ui?.port || 19810;
+                cfgPort.value = data.web_ui?.port || 19811;
                 cfgRoomId.value = data.room_display_id || 0;
                 cfgAnchorUid.value = data.anchor_uid || 0;
                 cfgWelcomeCd.value = data.cooldown?.welcome_user_seconds ?? 600;

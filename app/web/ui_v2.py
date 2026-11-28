@@ -6869,8 +6869,8 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
       items: [
         { p: 'features.danmaku_log_enabled', t: 'switch', label: '弹幕记录', hint: '关掉后不再记新弹幕；已有弹幕不会因此被删除（下面的天数与条数上限都不再生效）' },
         {
-          p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, max: 100000,
-          hint: '按条数封顶：每记一条就删掉最旧的，超出即淘汰。和下面的「保留天数」是两个独立维度，两个上限同时成立（任一为 0 则该维度不限制）'
+          p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, ph: '0（不限制）',
+          hint: '0 = 不限制（默认，只受磁盘空间约束）。填了正数才按条数封顶：每记一条就删掉最旧的。和下面的「保留天数」是两个独立维度，任一为 0 则该维度不限制'
         },
         {
           p: 'features.danmaku_retention_days', t: 'number', label: '弹幕保留天数', min: 0, max: 3650,
@@ -8545,7 +8545,7 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
         var dmMissing = dm === undefined || dm === null || dm === '';
         var maxMissing = maxEntries === undefined || maxEntries === null || maxEntries === '';
         var maxText = maxMissing
-          ? '默认 10000 条'
+          ? '不限制（默认）'
           : (Number(maxEntries) <= 0 ? '不限制（不自动裁剪）' : ui.fmt.num(maxEntries) + ' 条');
 
         body.appendChild(retRow('礼物 / 盲盒记录', giftText,
@@ -8558,7 +8558,7 @@ pre.code.md-code { margin: 8px 0 12px; max-height: 260px; font-size: 11.5px; }
               : (Number(dm) === 0 ? '0 表示永久保存，不会自动清理旧弹幕' : '按天清理，超过天数的弹幕会被删除')),
         dmOn === false || Number(dm) === 0 || dmMissing ? 'warn' : ''));
         body.appendChild(retRow('单个房间弹幕上限', maxText,
-          maxMissing ? '接口没返回该字段，这里显示的是程序默认值'
+          maxMissing ? '接口没返回该字段；程序默认不限制条数'
             : (Number(maxEntries) <= 0 ? '0 表示不限制，只受磁盘空间约束' : '超过上限后按时间顺序淘汰最早的记录')));
         body.appendChild(h('p', { class: 'fhint', text: '这些是全局默认值；每个房间可以在「机器人配置」里单独覆盖。' }));
       }

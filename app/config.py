@@ -52,7 +52,7 @@ class FeatureConfig:
     welcome_templates_for_uids: dict[int, str] | None = None  # uid -> template
     guard_welcome_templates: dict[str, str] | None = None     # captain/commander/governor -> template
     danmaku_log_enabled: bool = False
-    danmaku_log_max_entries: int = 10000
+    danmaku_log_max_entries: int = 0  # 0 = 不限制（只受磁盘空间约束）；>0 才按条数淘汰最旧
     danmaku_retention_days: int = 15
     gift_retention_days: int = 733  # 0=永久保留
     blindbox_no_gift: str = "无送礼记录"  # 无任何送礼时的回复
@@ -303,7 +303,7 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             guard_welcome_templates_list=_normalize_guard_template_list(features.get("guard_welcome_templates_list") or features.get("guard_welcome_templates")),
             periodic_messages_list=_normalize_template_list(features.get("periodic_messages_list") or features.get("periodic_messages")),
             danmaku_log_enabled=bool(features.get("danmaku_log_enabled", False)),
-            danmaku_log_max_entries=int(features.get("danmaku_log_max_entries", 10000)),
+            danmaku_log_max_entries=int(features.get("danmaku_log_max_entries", 0)),
             danmaku_retention_days=int(features.get("danmaku_retention_days", 15)),
             gift_retention_days=int(features.get("gift_retention_days", 733)),
             uid_configs=features.get("uid_configs", None) or None,
@@ -362,7 +362,7 @@ def load_config(path: str = "config.yaml") -> AppConfig:
         web_ui=WebUIConfig(
             enabled=bool(web_ui.get("enabled", True)),
             host=str(web_ui.get("host", "0.0.0.0")),
-            port=int(web_ui.get("port", 19810)),
+            port=int(web_ui.get("port", 19811)),
             username=str(web_ui.get("username", "ayabot")),
             password=str(web_ui.get("password", "123456")),
             session_timeout=int(web_ui.get("session_timeout", 3600)),

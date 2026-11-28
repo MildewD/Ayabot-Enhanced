@@ -1,5 +1,6 @@
 """Ayabot PyInstaller 构建脚本（Windows）."""
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,11 +25,19 @@ def _make_ico(png_path: Path) -> Path | None:
 
 
 def _load_version() -> str:
-    """从项目根目录 VERSION 文件读取版本号。"""
+    """从项目根目录 VERSION 文件读取版本号。
+
+    ⚠️ 必须用 utf-8-sig：VERSION 文件带 UTF-8 BOM（ef bb bf）。用普通 utf-8 读
+    会把 BOM 留成字符串开头的 \ufeff，导致：
+      ① 版本号变成 "\ufeff1.2.5" → 污染 exe 文件名与文件属性；
+      ② 在 GBK 控制台 print 它直接 UnicodeEncodeError: 'gbk' codec can't encode '\ufeff'
+         （Windows 中文环境构建时崩在这里）。
+    utf-8-sig 会自动吃掉 BOM；若文件没有 BOM 也能正常读。
+    """
     base_dir = Path(__file__).resolve().parent.parent
     ver_file = base_dir / "VERSION"
     if ver_file.exists():
-        return ver_file.read_text(encoding="utf-8").strip()
+        return ver_file.read_text(encoding="utf-8-sig").strip()
     return ""
 
 
@@ -80,14 +89,73 @@ def _write_version_file(ver: str, out_path: Path) -> Path | None:
         return None
 
 
+def _bump_version(ver: str) -> str:
+    """把版本号最后一位 +1，如 1.2.5 → 1.2.6。
+
+    用户约定（2026-11-22）：「以后打包的时候顺便把版本号一起改了吧，往前进一位」。
+    所以 build_exe.py 支持 --bump，打包时自动递增并写回 VERSION 文件，
+    避免"忘了改版本号导致两个 exe 同名"或"版本号长期不动"。
+    """
+    parts = [p for p in re.findall(r"\d+", ver)]
+    if not parts:
+        return "0.0.1"
+    nums = [int(p) for p in parts]
+    nums[-1] += 1
+    return ".".join(str(n) for n in nums)
+
+
+def _write_version_file_text(ver: str) -> bool:
+    """把版本号写回 VERSION 文件（保留 UTF-8 BOM，与仓库现有文件一致）。
+
+    为什么要保留 BOM：仓库里 VERSION 原本带 BOM（ef bb bf）。读取侧
+    （app/version.py 与 _load_version）都已用 utf-8-sig 兼容，但保持原样可以
+    避免在 git 里出现"仅 BOM 差异"的噪音改动。
+    """
+    base_dir = Path(__file__).resolve().parent.parent
+    ver_file = base_dir / "VERSION"
+    try:
+        ver_file.write_text(ver, encoding="utf-8-sig")
+        return True
+    except OSError as exc:
+        print(f"[WARN] could not write VERSION: {exc}")
+        return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Ayabot Windows .exe")
     parser.add_argument("--version", default="", help="版本号, e.g. 0.1.2（默认从 VERSION 文件读取）")
+    parser.add_argument(
+        "--bump",
+        action="store_true",
+        help="打包前把版本号最后一位 +1 并写回 VERSION（如 1.2.5 → 1.2.6）",
+    )
+    parser.add_argument(
+        "--bump-only",
+        action="store_true",
+        help="只递增版本号写回 VERSION，不构建（可选 --dry-run 预览）",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="配合 --bump 只打印将要用的版本号，不写盘不构建")
     args = parser.parse_args()
 
-    # 优先用命令行参数，否则从 VERSION 文件读取
-    ver = args.version or _load_version()
-    ver = ver.lstrip("v")  # 去掉 "v" 前缀
+    # 版本号来源优先级：--version > VERSION 文件；--bump 在其基础上再 +1
+    base_ver = args.version or _load_version()
+    base_ver = base_ver.lstrip("v").strip()
+    if args.bump or args.bump_only:
+        ver = _bump_version(base_ver)
+        print(f"[VERSION] {base_ver} → {ver}")
+        if args.dry_run:
+            # dry-run 只预览版本号，既不写盘也不构建
+            print("[dry-run] 未写盘、未构建")
+            return
+        if _write_version_file_text(ver):
+            print(f"[OK] VERSION 已更新为 {ver}")
+        else:
+            sys.exit("ERROR: 无法写回 VERSION 文件")
+        if args.bump_only:
+            return
+    else:
+        ver = base_ver
+
     exe_name = f"Ayabot-v{ver}" if ver else "Ayabot"
 
     base_dir = Path(__file__).resolve().parent.parent
@@ -185,13 +253,48 @@ def main() -> None:
             pass
 
     if result.returncode == 0:
-        print(f"\n[OK] Build successful! Output: {base_dir / 'dist' / (exe_name + '.exe')}")
-        print(f"[TIP] If .exe icon does not refresh, try:")
-        print(f"   1. Copy .exe to a new directory")
-        print(f"   2. Restart Windows Explorer (Task Manager -> Windows Explorer -> Restart)")
-        print(f"   3. Run: ie4uinit.exe -Show")
+        out_exe = base_dir / "dist" / (exe_name + ".exe")
+        print(f"\n[OK] Build successful! Output: {out_exe}")
+
+        # 只保留「当前 + 上一个」两个版本（用户 2026-11-22 要求）。
+        # 为什么要留上一个：出问题能立刻回退，又不会让 dist 里堆一堆历史版本。
+        _prune_old_exes(out_exe)
+
+        print(f"[TIP] 如果任务栏/资源管理器里的图标显示为空（实际已嵌入），通常是 Windows 图标缓存：")
+        print(f"   1. 把 exe 复制到另一个目录看看（换个路径多半就正常了）")
+        print(f"   2. 重启 Windows 资源管理器")
+        print(f"   3. 命令行执行：ie4uinit.exe -show")
     else:
         print(f"[FAIL] Build failed (exit code {result.returncode})")
+
+
+def _prune_old_exes(keep: Path, keep_previous: int = 1) -> None:
+    """dist/ 里只保留当前构建 + 最近 keep_previous 个历史 exe。
+
+    用户要求：「每次只保留上一个版本」。所以规则是：
+      - 本次刚构建的那个（keep）一定留
+      - 其余按修改时间倒序，保留最近的 keep_previous 个
+      - 更早的全部删除
+    只处理 `Ayabot*.exe`，不碰 dist 里其它文件（比如用户自己放的资源）。
+    """
+    dist = keep.parent
+    if not dist.is_dir():
+        return
+    candidates = [p for p in dist.glob("Ayabot*.exe") if p.is_file() and p.resolve() != keep.resolve()]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    removed = []
+    for old in candidates[keep_previous:]:
+        try:
+            old.unlink()
+            removed.append(old.name)
+        except OSError as exc:
+            print(f"[WARN] 无法删除旧版本 {old.name}: {exc}")
+    kept = [p.name for p in candidates[:keep_previous]]
+    if removed:
+        print(f"[CLEAN] 已删除旧版本：{', '.join(removed)}")
+    if kept:
+        print(f"[KEEP] 保留上一个版本：{', '.join(kept)}")
+    print(f"[KEEP] 当前版本：{keep.name}")
 
 
 if __name__ == "__main__":

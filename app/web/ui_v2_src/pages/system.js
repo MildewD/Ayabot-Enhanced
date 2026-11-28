@@ -375,7 +375,7 @@
         var dmMissing = dm === undefined || dm === null || dm === '';
         var maxMissing = maxEntries === undefined || maxEntries === null || maxEntries === '';
         var maxText = maxMissing
-          ? '默认 10000 条'
+          ? '不限制（默认）'
           : (Number(maxEntries) <= 0 ? '不限制（不自动裁剪）' : ui.fmt.num(maxEntries) + ' 条');
 
         body.appendChild(retRow('礼物 / 盲盒记录', giftText,
@@ -388,7 +388,7 @@
               : (Number(dm) === 0 ? '0 表示永久保存，不会自动清理旧弹幕' : '按天清理，超过天数的弹幕会被删除')),
         dmOn === false || Number(dm) === 0 || dmMissing ? 'warn' : ''));
         body.appendChild(retRow('单个房间弹幕上限', maxText,
-          maxMissing ? '接口没返回该字段，这里显示的是程序默认值'
+          maxMissing ? '接口没返回该字段；程序默认不限制条数'
             : (Number(maxEntries) <= 0 ? '0 表示不限制，只受磁盘空间约束' : '超过上限后按时间顺序淘汰最早的记录')));
         body.appendChild(h('p', { class: 'fhint', text: '这些是全局默认值；每个房间可以在「机器人配置」里单独覆盖。' }));
       }

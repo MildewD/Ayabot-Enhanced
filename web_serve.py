@@ -11,6 +11,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     init_app()
-    port = args.port or int(os.environ.get("AYABOT_PORT", "19810"))
+    port = args.port or int(os.environ.get("AYABOT_PORT", "19811"))
     host = args.host or "0.0.0.0"
     uvicorn.run(app, host=host, port=port, log_level="info")

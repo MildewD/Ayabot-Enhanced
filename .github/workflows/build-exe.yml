@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install pyinstaller pystray pillow
+          pip install pyinstaller pystray pillow pywebview
 
       - name: 判断签名方式
         id: sign_mode

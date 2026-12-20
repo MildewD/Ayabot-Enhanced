@@ -61,8 +61,15 @@ class FeatureConfig:
     blindbox_result_today: str = "今日盲盒共{count}个，花费{cost}，收益{profit}"  # 今日盲盒统计
     blindbox_glassheart_enabled: bool = False  # 玻璃心模式：亏损时隐藏真实收益
     blindbox_glassheart_reply: str = "服务器繁忙，请稍后重试"  # 亏损时的回复
+    # 盲盒连发合并：连开 N 个只发一条「文案 + 总盈亏」，避免刷屏与触发频率风控
+    blindbox_merge_enabled: bool = True
+    blindbox_merge_window_seconds: int = 8   # 停手多少秒后结算（连送期间会一直顺延）
+    blindbox_merge_template: str = "感谢 {uname} 送出的 {gift_name} x{gift_num}，{count} 连开，合计 {profit}电池"
     use_chinese_numbers: bool = False  # 数字转中文（避开数字拦截）
     use_chinese_numbers_global: bool = False  # 全局数字转大写中文，所有回复都生效
+    # 单条弹幕字数上限。0 = 不截断（交给 B站 自己拒绝）。
+    # 原来在 bot.py 里写死 30，长感谢语/欢迎语会被从中间切断，用户看到「少了字」。
+    danmaku_max_chars: int = 0
     uid_configs: list[dict] | None = None  # list of {uid, welcome_template, keyword_rules}
     allow_bare_commands: bool = False  # 允许不带 # 前缀触发指令
     llm_bare_trigger: bool = False  # AI回复单独免#：弹幕开头匹配唤醒词即触发
@@ -72,6 +79,13 @@ class FeatureConfig:
     pk_end_report_enabled: bool = False  # PK结束汇报（默认关闭，胜利失败易报错）
     pk_report_template: str = "PK开始！对手{opponent}，{fans}粉，{guards}，{audience}观众，贡献{score}"  # PK汇报模板
     pk_end_template: str = "{result} 我方分数{score}"  # PK结束模板，{result}结果(胜利！/对方获胜/PK结束) {score}我方分数
+    # 感谢类多模板（与自动喊话/欢迎同一套：每条可设时段，发送时按时段过滤后随机取一条）
+    # 有内容时覆盖对应的单条 *_template，没配则退回单条，老配置行为不变。
+    thanks_templates_list: list[dict] | None = None
+    guard_thanks_templates_list: dict[str, list[dict]] | None = None  # {"captain":[...], "commander":[...], "governor":[...]}
+    like_thanks_templates_list: list[dict] | None = None
+    share_thanks_templates_list: list[dict] | None = None
+    follow_thanks_templates_list: list[dict] | None = None
     # 点赞感谢
     honor_welcome_enabled: bool = False
     honor_welcome_min_level: int = 20
@@ -298,10 +312,20 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             guard_welcome_templates=features.get("guard_welcome_templates", None) or None,
             # 大航海欢迎独立开关：默认开启（保持旧行为兼容）
             guard_welcome_enabled=bool(features.get("guard_welcome_enabled", True)),
-            # 新版多模板（支持随机+时段）
-            welcome_templates_list=_normalize_template_list(features.get("welcome_templates_list") or features.get("welcome_templates")),
-            guard_welcome_templates_list=_normalize_guard_template_list(features.get("guard_welcome_templates_list") or features.get("guard_welcome_templates")),
-            periodic_messages_list=_normalize_template_list(features.get("periodic_messages_list") or features.get("periodic_messages")),
+            # 多模板（支持随机+时段）现在是唯一数据源：
+            # 单条 *_template 会在下面被并入列表，之后 bot 只读列表。
+            welcome_templates_list=_merge_single_into_list(
+                features.get("welcome_template"),
+                features.get("welcome_templates_list"),
+            ),
+            guard_welcome_templates_list=_merge_single_into_guard_list(
+                features.get("guard_welcome_templates"),
+                features.get("guard_welcome_templates_list"),
+            ),
+            periodic_messages_list=_merge_single_into_list(
+                features.get("periodic_message_template"),
+                features.get("periodic_messages_list"),
+            ),
             danmaku_log_enabled=bool(features.get("danmaku_log_enabled", False)),
             danmaku_log_max_entries=int(features.get("danmaku_log_max_entries", 0)),
             danmaku_retention_days=int(features.get("danmaku_retention_days", 15)),
@@ -310,7 +334,10 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             honor_welcome_enabled=bool(features.get("honor_welcome_enabled", False)),
             honor_welcome_min_level=int(features.get("honor_welcome_min_level", 20)),
             honor_welcome_template=str(features.get("honor_welcome_template", "欢迎荣耀{uname}进入直播间~")),
-            honor_welcome_templates_list=_normalize_template_list(features.get("honor_welcome_templates_list")),
+            honor_welcome_templates_list=_merge_single_into_list(
+                features.get("honor_welcome_template"),
+                features.get("honor_welcome_templates_list"),
+            ),
             uid_blacklist=features.get("uid_blacklist"),
             keyword_filter=features.get("keyword_filter"),
             allow_bare_commands=bool(features.get("allow_bare_commands", False)),
@@ -321,9 +348,13 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             blindbox_result_monthly=str(features.get("blindbox_result_monthly", "本月盲盒共{count}个，花费{cost}，收益{profit}")),
             blindbox_result_today=str(features.get("blindbox_result_today", "今日盲盒共{count}个，花费{cost}，收益{profit}")),
             blindbox_glassheart_enabled=bool(features.get("blindbox_glassheart_enabled", False)),
+            blindbox_merge_enabled=bool(features.get("blindbox_merge_enabled", True)),
+            blindbox_merge_window_seconds=int(features.get("blindbox_merge_window_seconds", 8) or 8),
+            blindbox_merge_template=str(features.get("blindbox_merge_template", "") or "感谢 {uname} 送出的 {gift_name} x{gift_num}，{count} 连开，合计 {profit}电池"),
             blindbox_glassheart_reply=str(features.get("blindbox_glassheart_reply", "服务器繁忙，请稍后重试")),
             use_chinese_numbers=bool(features.get("use_chinese_numbers", False)),
             use_chinese_numbers_global=bool(features.get("use_chinese_numbers_global", False)),
+            danmaku_max_chars=int(features.get("danmaku_max_chars", 0) or 0),
             pk_report_enabled=bool(features.get("pk_report_enabled", True)),
             run_when_not_live=bool(features.get("run_when_not_live", False)),
             pk_end_report_enabled=bool(features.get("pk_end_report_enabled", False)),
@@ -335,6 +366,30 @@ def load_config(path: str = "config.yaml") -> AppConfig:
             share_thanks_template=str(features.get("share_thanks_template", "感谢分享直播间~")),
             follow_thanks_enabled=bool(features.get("follow_thanks_enabled", False)),
             follow_thanks_template=str(features.get("follow_thanks_template", "感谢 {uname} 的关注~")),
+            thanks_templates_list=_merge_single_into_list(
+                features.get("thanks_template"),
+                features.get("thanks_templates_list"),
+            ),
+            guard_thanks_templates_list=_merge_single_into_guard_list(
+                {
+                    "captain": features.get("guard_thanks_template_captain"),
+                    "commander": features.get("guard_thanks_template_commander"),
+                    "governor": features.get("guard_thanks_template_governor"),
+                },
+                features.get("guard_thanks_templates_list"),
+            ),
+            like_thanks_templates_list=_merge_single_into_list(
+                features.get("like_thanks_template"),
+                features.get("like_thanks_templates_list"),
+            ),
+            share_thanks_templates_list=_merge_single_into_list(
+                features.get("share_thanks_template"),
+                features.get("share_thanks_templates_list"),
+            ),
+            follow_thanks_templates_list=_merge_single_into_list(
+                features.get("follow_thanks_template"),
+                features.get("follow_thanks_templates_list"),
+            ),
         ),
         cooldown=CooldownConfig(
             welcome_user_seconds=int(cooldown.get("welcome_user_seconds", 600)),
@@ -449,6 +504,52 @@ def _normalize_template_list(raw: Any) -> list[dict] | None:
     return None
 
 
+def _merge_single_into_list(single: Any, multi_raw: Any) -> list[dict] | None:
+    """把「单条模板」并入「多模板列表」，列表成为唯一数据源。
+
+    历史背景：早期每类回复只有一个 *_template 字符串，后来加了 *_templates_list。
+    界面上两者并排出现，同一条文案要维护两份，非常啰嗦。现在统一合并到列表。
+
+    规则：
+      ① 列表有内容 → 直接用列表（单条只是历史残留，不再掺进去）
+      ② 列表为空 + 单条有值 → 列表 = [单条值]，成为第一条用户文案
+      ③ 两者都空 → 返回 None
+
+    ⚠️ ③ 不注入内置默认文案：默认值由前端以「00 默认」行展示、由 bot 兜底，
+    写进配置只会在每个房间的 YAML 里塞一份永不变动的默认文本。
+    """
+    curated = _normalize_template_list(multi_raw) or []
+    if curated:
+        return curated
+    single_text = str(single or "").strip()
+    if single_text:
+        return [{"text": single_text, "time_start": 0, "time_end": 23}]
+    return None
+
+
+def _merge_single_into_guard_list(single_map: Any, multi_raw: Any) -> dict[str, list[dict]] | None:
+    """大航海版本：单条是 {captain:..., commander:...}，列表是同结构的数组。
+
+    规则与 _merge_single_into_list 一致：该等级列表有内容就用列表，
+    否则退回该等级的单条值，两者都没有则该等级不出现在结果里
+    （bot 侧会继续退回它自己的单条默认值）。
+    """
+    curated = _normalize_guard_template_list(multi_raw) or {}
+    singles = single_map if isinstance(single_map, dict) else {}
+    result: dict[str, list[dict]] = {}
+
+    for level in ("captain", "commander", "governor"):
+        cur = list(curated.get(level) or [])
+        if not cur:
+            one = str(singles.get(level) or "").strip()
+            if one:
+                cur = [{"text": one, "time_start": 0, "time_end": 23}]
+        if cur:
+            result[level] = cur
+
+    return result or None
+
+
 def _normalize_guard_template_list(raw: Any) -> dict[str, list[dict]] | None:
     """标准化大航海欢迎模板。
     旧格式: {"captain": "模板", "commander": "模板", "governor": "模板"}
@@ -534,9 +635,13 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
             "blindbox_result_monthly": config.features.blindbox_result_monthly,
             "blindbox_result_today": config.features.blindbox_result_today,
             "blindbox_glassheart_enabled": config.features.blindbox_glassheart_enabled,
+            "blindbox_merge_enabled": config.features.blindbox_merge_enabled,
+            "blindbox_merge_window_seconds": config.features.blindbox_merge_window_seconds,
+            "blindbox_merge_template": config.features.blindbox_merge_template,
             "blindbox_glassheart_reply": config.features.blindbox_glassheart_reply,
             "use_chinese_numbers": config.features.use_chinese_numbers,
             "use_chinese_numbers_global": config.features.use_chinese_numbers_global,
+            "danmaku_max_chars": config.features.danmaku_max_chars,
             "honor_welcome_enabled": config.features.honor_welcome_enabled,
             "honor_welcome_min_level": config.features.honor_welcome_min_level,
             "honor_welcome_template": config.features.honor_welcome_template,
@@ -554,6 +659,11 @@ def config_to_dict(config: AppConfig) -> dict[str, Any]:
             "share_thanks_template": config.features.share_thanks_template,
             "follow_thanks_enabled": config.features.follow_thanks_enabled,
             "follow_thanks_template": config.features.follow_thanks_template,
+            "thanks_templates_list": config.features.thanks_templates_list,
+            "guard_thanks_templates_list": config.features.guard_thanks_templates_list,
+            "like_thanks_templates_list": config.features.like_thanks_templates_list,
+            "share_thanks_templates_list": config.features.share_thanks_templates_list,
+            "follow_thanks_templates_list": config.features.follow_thanks_templates_list,
         },
         "keyword_reply": {
             "enabled": config.features.keyword_reply.enabled,

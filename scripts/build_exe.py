@@ -200,8 +200,19 @@ def main() -> None:
         "--hidden-import", "PIL.ImageDraw",
         "--hidden-import", "sqlite3",
         "--hidden-import", "_sqlite3",
+        # 原生窗口：pywebview(WebView2) + pythonnet(clr) + clr_loader。
+        # hook-webview / hook-clr（pyinstaller-hooks-contrib 自带）会收 webview/lib 的
+        # WebView2 DLL 与 Python.Runtime.dll；这里只需把模块本身声明进来。
+        "--hidden-import", "webview",
+        "--hidden-import", "webview.platforms.winforms",
+        "--hidden-import", "webview.platforms.edgechromium",
+        "--hidden-import", "webview.platforms.win32",
+        "--hidden-import", "clr",
+        "--hidden-import", "clr_loader",
+        "--hidden-import", "pythonnet",
         "--collect-all", "bilibili_api",
         "--collect-all", "pystray",
+        "--collect-all", "webview",
     ]
 
     # ── 图标打包 ──
@@ -220,7 +231,7 @@ def main() -> None:
             cmd.extend(["--icon", str(logo_png)])
 
     # 打包 figs/ 目录下的图片（打赏二维码、logo、icon 等）
-    for fname in ["alipay.jpg", "wechat.png", "icon.png", "logo.png"]:
+    for fname in ["alipay.jpg", "wechat.png", "icon.png", "icon.ico", "logo.png"]:
         fp = base_dir / "figs" / fname
         if fp.exists():
             cmd.extend(["--add-data", f"{fp}{os.pathsep}figs"])

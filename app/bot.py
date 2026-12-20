@@ -112,6 +112,10 @@ class LiveRobot:
 
         # 弹幕去重：(uid, text) -> 上次记录时间戳
         self._recent_danmaku: dict[tuple[int, str], float] = {}
+        # 盲盒连发合并：窗口内多次送礼只发一条「文案 + 总盈亏」。
+        # key = (uid, 礼物名)，value = {...累加器...}
+        self._blind_batches: dict[tuple[int, str], dict[str, Any]] = {}
+        self._blind_flush_tasks: dict[tuple[int, str], asyncio.Task[None]] = {}
         # 欢迎串行化锁（B站 create_task 并发推送多个事件，用锁保证一次只处理一个欢迎）
         self._welcome_lock: asyncio.Lock = asyncio.Lock()
 
@@ -300,6 +304,9 @@ class LiveRobot:
             self.write_heartbeat("stopped")
         except Exception:  # noqa: BLE001
             pass
+        # 先把没发出去的盲盒合并批次发掉，再停队列
+        with suppress(Exception):
+            await self._flush_all_blind_batches()
         await self._stop_danmaku()
         for name in ("_msg_worker_task", "_periodic_task", "_heartbeat_task",
                      "_danmaku_guard_task", "_credential_task"):
@@ -439,13 +446,15 @@ class LiveRobot:
                 continue
             msg.text = filtered
 
-            # Truncate to stay within Bilibili's danmaku length limit (~30 Chinese chars)
-            MAX_TEXT_LEN = 30
-            if len(msg.text) > MAX_TEXT_LEN:
+            # B站弹幕有长度上限（普通用户约 20 字，高等级账号更多）。
+            # 这里的值来自配置 danmaku_max_chars：原来是写死的 30，
+            # 会把配好的长感谢语/欢迎语从中间切断，用户看到的就是「少字」。
+            max_len = int(getattr(self.config.features, "danmaku_max_chars", 0) or 0)
+            if max_len > 0 and len(msg.text) > max_len:
                 self.logger.warning(
-                    "message truncated: len=%d > %d text=%s", len(msg.text), MAX_TEXT_LEN, msg.text
+                    "message truncated: len=%d > %d text=%s", len(msg.text), max_len, msg.text
                 )
-                msg.text = msg.text[:MAX_TEXT_LEN]
+                msg.text = _smart_truncate(msg.text, max_len)
 
             # Wait for rate limit interval
             wait_s = current_interval - (time.time() - last_sent)
@@ -677,14 +686,22 @@ class LiveRobot:
             return
 
         if msg_type == 2 and self.config.features.follow_thanks_enabled:
-            template = self.config.features.follow_thanks_template
+            template = _pick_thanks_template(
+                self.config.features.follow_thanks_template,
+                self.config.features.follow_thanks_templates_list,
+                logger=self.logger,
+            )
             if template:
-                text = template.replace("{uname}", uname)
+                text = template.replace("{uname}", uname).replace("{uid}", str(uid))
                 await self._enqueue_message(text=text, reply_uid=uid)
         elif msg_type == 3 and self.config.features.share_thanks_enabled:
-            template = self.config.features.share_thanks_template
+            template = _pick_thanks_template(
+                self.config.features.share_thanks_template,
+                self.config.features.share_thanks_templates_list,
+                logger=self.logger,
+            )
             if template:
-                text = template.replace("{uname}", uname)
+                text = template.replace("{uname}", uname).replace("{uid}", str(uid))
                 await self._enqueue_message(text=text, reply_uid=uid)
 
     async def _on_like(self, event: dict[str, Any]) -> None:
@@ -710,8 +727,14 @@ class LiveRobot:
                 return
             self._last_thanks_ts[uid] = now
 
-            template = self.config.features.like_thanks_template
-            text = template.replace("{uname}", uname)
+            template = _pick_thanks_template(
+                self.config.features.like_thanks_template,
+                self.config.features.like_thanks_templates_list,
+                logger=self.logger,
+            )
+            if not template:
+                return
+            text = template.replace("{uname}", uname).replace("{uid}", str(uid))
             self.logger.info("LIKE thanks: %s", text)
             await self._enqueue_message(text=text, reply_uid=uid)
         except Exception as exc:
@@ -837,8 +860,29 @@ class LiveRobot:
                 return
             self._last_thanks_ts[uid] = now
 
+        thanks_tpl = _pick_thanks_template(
+            self.config.features.thanks_template,
+            self.config.features.thanks_templates_list,
+            logger=self.logger,
+        )
+        if not thanks_tpl:
+            return
+
+        # ── 盲盒连发合并 ──
+        # 主播连开 N 个盲盒时，B站 会推 N 个礼物事件。逐个感谢会把弹幕刷屏，
+        # 而且触发风控（日志里 10031「发送频率过快」就是这么来的）。
+        # 这里把窗口内同一人的盲盒累加起来，窗口到期只发一条「文案 + 总盈亏」。
+        if self.config.features.blindbox_enabled and is_blind \
+                and getattr(self.config.features, "blindbox_merge_enabled", False):
+            self._add_to_blind_batch(
+                uid=uid, uname=uname, gift_name=gift_name, gift_num=gift_num,
+                cost=cost, actual=actual, profit=profit,
+            )
+            return
+
         thanks = (
-            self.config.features.thanks_template.replace("{uname}", uname)
+            thanks_tpl.replace("{uname}", uname)
+            .replace("{uid}", str(uid))
             .replace("{gift_name}", gift_name)
             .replace("{gift_num}", str(gift_num))
         )
@@ -850,6 +894,89 @@ class LiveRobot:
                 thanks += f"，{profit}电池"
 
         await self._enqueue_message(text=thanks, reply_uid=uid)
+
+    def _add_to_blind_batch(
+        self, *, uid: int, uname: str, gift_name: str, gift_num: int,
+        cost: int, actual: int, profit: int,
+    ) -> None:
+        """把一次盲盒送礼累加进窗口，并重置到期计时。
+
+        窗口在一个批次内是"滑动"的：只要还在连送就一直往后延，
+        停手 N 秒后才真正发一条。这样一次连开 20 个也只发一条。
+        """
+        key = (uid, gift_name)
+        b = self._blind_batches.get(key)
+        if b is None:
+            b = {
+                "uid": uid, "uname": uname, "gift_name": gift_name,
+                "count": 0, "num": 0, "cost": 0, "actual": 0, "profit": 0,
+            }
+            self._blind_batches[key] = b
+        b["count"] += 1
+        b["num"] += gift_num
+        b["cost"] += cost
+        b["actual"] += actual
+        b["profit"] += profit
+
+        # 重置计时：旧任务取消，按新的到期时间重开
+        old = self._blind_flush_tasks.pop(key, None)
+        if old is not None and not old.done():
+            old.cancel()
+        self._blind_flush_tasks[key] = asyncio.create_task(self._blind_flush_after(key))
+
+    async def _blind_flush_after(self, key: tuple[int, str]) -> None:
+        """等窗口静默，然后把这个批次合成一条发出去。"""
+        window = float(getattr(self.config.features, "blindbox_merge_window_seconds", 8) or 8)
+        try:
+            await asyncio.sleep(window)
+        except asyncio.CancelledError:
+            # 期间又来了新礼物 → 计时被重置，这一轮不发
+            return
+
+        b = self._blind_batches.pop(key, None)
+        self._blind_flush_tasks.pop(key, None)
+        if not b:
+            return
+
+        await self._send_blind_batch(b)
+
+    async def _send_blind_batch(self, b: dict[str, Any]) -> None:
+        """一条文案 + 这波的总盈亏。"""
+        tpl = str(
+            getattr(self.config.features, "blindbox_merge_template", "")
+            or "感谢 {uname} 送出的 {gift_name} x{gift_num}，{count} 连开，合计 {profit}"
+        )
+        profit = b["profit"]
+        profit_text = f"+{profit}" if profit >= 0 else str(profit)
+        text = (
+            tpl.replace("{uname}", b["uname"])
+            .replace("{uid}", str(b["uid"]))
+            .replace("{gift_name}", b["gift_name"])
+            .replace("{gift_num}", str(b["num"]))
+            .replace("{count}", str(b["count"]))
+            .replace("{cost}", str(b["cost"]))
+            .replace("{actual}", str(b["actual"]))
+            .replace("{profit}", profit_text)
+        )
+        self.logger.info(
+            "blind batch merged: uid=%s gift=%s count=%d profit=%d -> %s",
+            b["uid"], b["gift_name"], b["count"], profit, text,
+        )
+        await self._enqueue_message(text=text, reply_uid=b["uid"])
+
+    async def _flush_all_blind_batches(self) -> None:
+        """停机时把还没发的批次立刻发掉，别把观众的心意吞了。"""
+        for key in list(self._blind_flush_tasks.keys()):
+            t = self._blind_flush_tasks.pop(key, None)
+            if t is not None and not t.done():
+                t.cancel()
+        for key in list(self._blind_batches.keys()):
+            b = self._blind_batches.pop(key, None)
+            if b:
+                try:
+                    await self._send_blind_batch(b)
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.warning("flush blind batch failed: %s", exc)
 
     def _warn_gift_without_uid(self, uname: str, gift_name: str) -> None:
         """礼物事件缺少 uid 时给出限流告警（常见原因：凭证失效/匿名连接）。"""
@@ -942,16 +1069,25 @@ class LiveRobot:
             self._last_thanks_ts[uid] = now
 
         if guard_type == "captain":
-            template = self.config.features.guard_thanks_template_captain
+            single_tpl = self.config.features.guard_thanks_template_captain
         elif guard_type == "commander":
-            template = self.config.features.guard_thanks_template_commander
+            single_tpl = self.config.features.guard_thanks_template_commander
         elif guard_type == "governor":
-            template = self.config.features.guard_thanks_template_governor
+            single_tpl = self.config.features.guard_thanks_template_governor
         else:
-            template = self.config.features.guard_thanks_template_default
+            single_tpl = self.config.features.guard_thanks_template_default
+
+        # 多模板按等级分流；该等级没配多模板时退回上面选出的单条
+        gt_lists = self.config.features.guard_thanks_templates_list or {}
+        template = _pick_thanks_template(
+            single_tpl, gt_lists.get(guard_type), logger=self.logger
+        )
+        if not template:
+            return
 
         text = (
             template.replace("{uname}", uname)
+            .replace("{uid}", str(uid))
             .replace("{months}", str(months))
             # {guard_type} 历史上输出英文键（captain/…），中文模板里读起来很怪，
             # 现在统一输出中文；想用英文键的可用 {guard_type_en}
@@ -1209,9 +1345,10 @@ class LiveRobot:
                     history = history[-ctx_max:]
                 self._chat_contexts[ctx_key] = history
 
-            # Truncate to fit B站 danmaku limit (~40 chars)
-            if len(reply) > 37:
-                reply = reply[:37] + "..."
+            # LLM 回复也受同一条弹幕长度约束
+            max_len = int(getattr(self.config.features, "danmaku_max_chars", 0) or 0)
+            if max_len > 0 and len(reply) > max_len:
+                reply = _smart_truncate(reply, max_len)
             await self._enqueue_reply(text=reply, reply_uid=uid)
             return
 
@@ -1291,7 +1428,15 @@ class LiveRobot:
             if not arg:
                 await self._enqueue_reply(text="用法：#欢迎 词 <欢迎词模板>", reply_uid=uid)
                 return
-            self.config.features.welcome_template = arg
+            # 模板已合并到 welcome_templates_list（单条字段只作兜底）。
+            # 直接替换列表里的第一条，保证界面上看到的就是机器人实际会说的。
+            cur = list(self.config.features.welcome_templates_list or [])
+            entry = {"text": arg, "time_start": 0, "time_end": 23}
+            if cur:
+                cur[0] = entry
+            else:
+                cur = [entry]
+            self.config.features.welcome_templates_list = cur
             await self._enqueue_reply(text="欢迎词已更新", reply_uid=uid)
             return
 
@@ -1368,7 +1513,11 @@ class LiveRobot:
                     if now - last < 30:
                         return
                     self._last_share_ts[0] = now
-                    template = self.config.features.share_thanks_template
+                    template = _pick_thanks_template(
+                        self.config.features.share_thanks_template,
+                        self.config.features.share_thanks_templates_list,
+                        logger=self.logger,
+                    )
                     # 没有用户名，去掉 {uname} 占位符
                     text = template.replace("{uname}", "").strip()
                     if not text:
@@ -1753,6 +1902,42 @@ def _pick_template_from_list(
     if not text and templates_list:
         text = templates_list[0].get("text", "")
     return text if text else None
+
+
+def _pick_thanks_template(
+    single: str | None,
+    multi: list[dict] | None,
+    logger: Any = None,
+) -> str:
+    """感谢文案取值。
+
+    历史：早期是单条 *_template，后来加了 *_templates_list，两者在界面并排。
+    现在配置加载时已把单条并入列表（config._merge_single_into_list），
+    所以正常情况只剩 multi。single 参数保留是为了兼容运行期直接改字段的场景
+    （如 #欢迎 指令），仅当列表为空时才用。
+    """
+    if multi:
+        picked = _pick_template_from_list(multi, logger=logger)
+        if picked:
+            return picked
+    return single or ""
+
+
+def _smart_truncate(text: str, limit: int) -> str:
+    """超长时在标点处断开，不要生硬切在字中间。
+
+    直接 text[:30] 会把「感谢 小明 送出的 小心心 x3」切成「感谢 小明 送出的 小心」，
+    用户看到的是一条残缺的句子。这里优先在 limit 之前的最后一个标点处断，
+    找不到标点才硬切，并在末尾补省略号（占 1 个字的位置）。
+    """
+    if limit <= 0 or len(text) <= limit:
+        return text
+    head = text[:limit]
+    # 优先在标点处断（含中英文标点与空格）
+    for i in range(len(head) - 1, max(len(head) - 12, 0), -1):
+        if head[i] in "，。！？、；：,.!?;: \t~～":
+            return head[:i + 1].rstrip()
+    return text[:limit - 1] + "…"
 
 
 def _extract_gift_payload(event: dict[str, Any]) -> Optional[dict[str, Any]]:

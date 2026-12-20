@@ -5,5 +5,6 @@ fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
 
 # Windows tray .exe 构建依赖
-# pip install pystray pillow pyinstaller
+# pip install pystray pillow pywebview pyinstaller
 # 构建: python scripts/build_exe.py
+# pywebview: 原生窗口（WebView2）打开管理后台，替代系统浏览器

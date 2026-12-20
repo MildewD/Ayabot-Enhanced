@@ -40,7 +40,34 @@ features:
   share_thanks_template: "感谢分享直播间~"
   follow_thanks_enabled: true      # 关注感谢开关
   follow_thanks_template: "感谢 {uname} 的关注~"
+  # 感谢类多模板：每条可设生效时段，发送时按时段过滤后随机取一条；有内容时覆盖对应的单条 *_template。
+  # 格式与 periodic_messages_list / welcome_templates_list 完全一致：
+  #   - text:       文案，可含 {uname} {uid}；礼物还可用 {gift_name} {gift_num}，上舰可用 {months} {guard_type} {price}
+  #   - time_start: 生效起始小时 0-23（缺省 0）
+  #   - time_end:   生效结束小时 0-23（缺省 23，支持跨天：22→6）
+  # thanks_templates_list:
+  #   - {text: "感谢 {uname} 送出的 {gift_name} x{gift_num}", time_start: 0, time_end: 23}
+  #   - {text: "{uname} 的 {gift_name} 收到啦，谢谢~", time_start: 0, time_end: 23}
+  # like_thanks_templates_list:
+  #   - {text: "感谢 {uname} 的点赞~", time_start: 0, time_end: 23}
+  # share_thanks_templates_list:
+  #   - {text: "感谢分享直播间~", time_start: 0, time_end: 23}
+  # follow_thanks_templates_list:
+  #   - {text: "感谢 {uname} 的关注~", time_start: 0, time_end: 23}
+  # guard_thanks_templates_list:      # 按等级分组，与 guard_welcome_templates_list 同构
+  #   captain:
+  #     - {text: "感谢 {uname} 开通舰长 x{months}", time_start: 0, time_end: 23}
+  #   commander:
+  #     - {text: "感谢 {uname} 开通提督 x{months}", time_start: 0, time_end: 23}
+  #   governor:
+  #     - {text: "感谢 {uname} 开通总督 x{months}", time_start: 0, time_end: 23}
   blindbox_glassheart_enabled: false   # 玻璃心模式（亏损时隐藏真实收益）
+  # 盲盒连发合并：连开 N 个只发一条「文案 + 这波总盈亏」，避免刷屏与频率风控。
+  # 连送期间窗口一直顺延，停手满 blindbox_merge_window_seconds 秒才结算。
+  blindbox_merge_enabled: true
+  blindbox_merge_window_seconds: 8
+  # 可用占位符：{uname} {gift_name} {gift_num}总件数 {count}连开次数 {cost}总花费 {actual}总开出 {profit}净盈亏
+  blindbox_merge_template: "感谢 {uname} 送出的 {gift_name} x{gift_num}，{count} 连开，合计 {profit}电池"
   blindbox_glassheart_reply: "服务器繁忙，请稍后重试"  # PK汇报模板
 
 cooldown:

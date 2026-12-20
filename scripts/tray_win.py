@@ -41,16 +41,46 @@ args, _ = parser.parse_known_args()
 # ── 路径 ──
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).parent
-    if sys.platform == "win32":
-        data_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
-    elif sys.platform == "darwin":
-        data_root = Path.home() / "Library" / "Application Support"
-    else:
-        data_root = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
-    DATA_DIR = data_root / "Ayabot"
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
-    DATA_DIR = BASE_DIR / "data"
+
+
+def _platform_data_root() -> Path:
+    """各平台约定的 EXE 数据根（%LOCALAPPDATA%\\Ayabot 等）。"""
+    if sys.platform == "win32":
+        root = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support"
+    else:
+        root = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+    return root / "Ayabot"
+
+
+def _resolve_data_dir() -> Path:
+    """选择数据根目录：优先已有的真实数据，而不是新建空目录把旧数据晾在一边。
+
+    1. 显式指定 AYABOT_DATA_DIR → 用它；
+    2. 平台数据根（%LOCALAPPDATA%\\Ayabot）里已有 config.yaml 或 rooms/ → 用它
+       （这就是正在运行的 EXE 一直在用的那份真实数据）；
+    3. 源码模式：工程根目录就是旧版源码布局（config.yaml / rooms / data / accounts）→ 用它；
+    4. 都没有 → 平台数据根（首次安装，会在那里初始化）。
+    """
+    env_dir = os.environ.get("AYABOT_DATA_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+
+    platform_dir = _platform_data_root()
+    if (platform_dir / "config.yaml").exists() or (platform_dir / "rooms").is_dir():
+        return platform_dir
+
+    if not getattr(sys, "frozen", False):
+        if (BASE_DIR / "config.yaml").exists() or (BASE_DIR / "rooms").is_dir():
+            return BASE_DIR
+
+    return platform_dir
+
+
+DATA_DIR = _resolve_data_dir()
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -257,6 +287,134 @@ def _open_webui() -> None:
     webbrowser.open(f"http://127.0.0.1:{_port}")
 
 
+# ── 原生窗口（pywebview + WebView2）──────────────────────────────
+# 目的：摆脱系统浏览器。管理后台在独立的桌面窗口里打开（WebView2 内核，
+# 和 Edge 同引擎），没有地址栏/标签页；关窗口 = 收进托盘，不是退出程序。
+# pywebview 不可用时自动回退到 webbrowser.open（老行为）。
+_WEBVIEW_WIN = None          # webview.Window | None
+_WEBVIEW_OK = False          # 是否成功进入原生窗口模式
+_WEBVIEW_EXITING = False     # True = 放行关闭（托盘退出时用）；False = 关窗只收进托盘
+
+
+def _webview_available() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import webview  # noqa: F401
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.info("pywebview 不可用，回退系统浏览器: %s", exc)
+        return False
+
+
+def _window_icon_path() -> str | None:
+    """WebView2 窗口图标：优先用现成 .ico，没有就从 figs/icon.png 转一份缓存。"""
+    cands = []
+    if getattr(sys, "_MEIPASS", None):
+        cands.append(Path(sys._MEIPASS) / "figs" / "icon.ico")
+    cands.append(BASE_DIR / "figs" / "icon.ico")
+    for c in cands:
+        if c.exists():
+            return str(c)
+    png = None
+    for p in (
+        (Path(sys._MEIPASS) / "figs" / "icon.png") if getattr(sys, "_MEIPASS", None) else None,
+        BASE_DIR / "figs" / "icon.png",
+    ):
+        if p is not None and p.exists():
+            png = p
+            break
+    if png is None:
+        return None
+    try:
+        from PIL import Image
+        ico = DATA_DIR / "app.ico"
+        Image.open(png).resize((256, 256), Image.LANCZOS).save(
+            ico, format="ICO", sizes=[(256, 256), (48, 48), (32, 32), (16, 16)]
+        )
+        return str(ico)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("make ico failed: %s", exc)
+        return None
+
+
+def _create_main_window() -> bool:
+    """在主线程创建管理后台窗口（先隐藏，等端口就绪后再显示）。"""
+    global _WEBVIEW_WIN, _WEBVIEW_OK
+    try:
+        import webview
+        # 导出/备份走 blob 下载，需要 WebView2 弹保存对话框（默认关闭）
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        win = webview.create_window(
+            "Ayabot-Enhanced 控制台",
+            url=f"http://127.0.0.1:{_port}",
+            width=1360, height=860, min_size=(960, 600),
+            hidden=True,
+            text_select=True,
+            background_color="#0B1116",
+        )
+
+        def _on_closing():
+            # 关窗口 = 收进托盘（返回 False 取消关闭）；退出走托盘菜单。
+            # 注意：window.destroy() 内部也是 Form.Close()，同样触发本事件 ——
+            # 所以真正要退出时必须先把 _WEBVIEW_EXITING 置 True，否则关不掉。
+            if _WEBVIEW_EXITING:
+                return True
+            try:
+                win.hide()
+            except Exception:
+                pass
+            return False
+
+        win.events.closing += _on_closing
+        _WEBVIEW_WIN = win
+        _WEBVIEW_OK = True
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("create native window failed: %s", exc)
+        return False
+
+
+def _run_webview_loop() -> None:
+    """主线程进入 WebView2 消息循环（阻塞直到进程退出）。"""
+    import webview
+    storage = DATA_DIR / "webview"
+    try:
+        storage.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    webview.start(
+        private_mode=False,          # 保留 localStorage（主题偏好等）
+        storage_path=str(storage),
+        icon=_window_icon_path(),
+    )
+
+
+def _show_main_window() -> None:
+    """显示管理后台窗口（已隐藏则重新显示）；原生窗口不可用时回退系统浏览器。"""
+    win = _WEBVIEW_WIN
+    if _WEBVIEW_OK and win is not None:
+        try:
+            win.show()
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("show native window failed: %s", exc)
+    webbrowser.open(f"http://127.0.0.1:{_port}")
+
+
+def _delayed_show_window() -> None:
+    """等端口就绪后显示管理后台窗口（最多等 30 秒）。"""
+    time.sleep(1.5)
+    for _ in range(30):
+        try:
+            with socket.create_connection(("127.0.0.1", _port), timeout=2):
+                _show_main_window()
+                logger.info("admin window shown")
+                return
+        except (ConnectionRefusedError, OSError):
+            time.sleep(1)
+
+
 def _reset_admin_password() -> None:
     """重置 ayabot 密码为 123456。"""
     try:
@@ -324,6 +482,12 @@ if ($port) {{ Write-Host $port }}
         _port = new_port
         _save_port(_port)
         _restart_webui()
+        # 原生窗口还指着旧端口 → 重新加载新地址（没有原生窗口时这步是空操作）
+        if _WEBVIEW_OK and _WEBVIEW_WIN is not None:
+            try:
+                _WEBVIEW_WIN.load_url(f"http://127.0.0.1:{_port}")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("reload webview after port change failed: %s", exc)
         _show_message("端口已更改", f"WebUI 已切换到端口 {_port}")
     except Exception as exc:
         logger.error("port prompt failed: %s", exc)
@@ -636,7 +800,7 @@ def _create_tray_icon() -> None:
         draw.text((16, 12), "A", fill="white")
 
     def on_open(icon: pystray.Icon, item: pystray.MenuItem) -> None:
-        _open_webui()
+        _show_main_window()
 
     def on_set_port(icon: pystray.Icon, item: pystray.MenuItem) -> None:
         _prompt_port()
@@ -648,7 +812,16 @@ def _create_tray_icon() -> None:
         threading.Thread(target=_view_logs, daemon=True).start()
 
     def on_exit(icon: pystray.Icon, item: pystray.MenuItem) -> None:
+        global _WEBVIEW_EXITING
         _save_running_rooms()
+        # 先关原生窗口（不然 WebView2 的循环还挂着）。必须先放行 closing 拦截，
+        # 否则 destroy() 会被 _on_closing 当成「用户点 X」收进托盘、退不出去。
+        _WEBVIEW_EXITING = True
+        try:
+            if _WEBVIEW_WIN is not None:
+                _WEBVIEW_WIN.destroy()
+        except Exception:  # noqa: BLE001
+            pass
         icon.stop()
         _stop_webui()
         _release_lock()
@@ -667,7 +840,11 @@ def _create_tray_icon() -> None:
     )
 
     icon = pystray.Icon("ayabot", icon_img, label, menu)
-    icon.run()
+    if _WEBVIEW_OK:
+        # 主线程要留给 WebView2 的消息循环 → 托盘循环放到后台线程
+        icon.run_detached()
+    else:
+        icon.run()
 
 
 def _unblock_self() -> None:
@@ -1030,25 +1207,20 @@ def main() -> None:
     if pw_file is not None:
         threading.Thread(target=_show_password_file, args=(pw_file,), daemon=True).start()
 
-    # 延迟打开浏览器
-    threading.Thread(target=_delayed_open_browser, daemon=True).start()
+    # 管理后台窗口：优先原生 WebView2 窗口（不走系统浏览器）；不可用则回退浏览器。
+    use_webview = _webview_available() and _create_main_window()
 
-    # 主线程：显示托盘图标
-    logger.info("tray icon starting…")
-    _create_tray_icon()
+    # 延迟到端口就绪后显示窗口
+    threading.Thread(target=_delayed_show_window, daemon=True).start()
 
-
-def _delayed_open_browser() -> None:
-    """延迟几秒后打开浏览器，最多等 30 秒."""
-    time.sleep(2)
-    for _ in range(30):
-        try:
-            with socket.create_connection(("127.0.0.1", _port), timeout=2):
-                _open_webui()
-                logger.info("browser opened")
-                return
-        except (ConnectionRefusedError, OSError):
-            time.sleep(1)
+    if use_webview:
+        # 主线程必须留给 WebView2 消息循环；托盘在后台线程（run_detached）
+        logger.info("tray icon starting (detached) + webview main loop…")
+        threading.Thread(target=_create_tray_icon, daemon=True).start()
+        _run_webview_loop()
+    else:
+        logger.info("tray icon starting…")
+        _create_tray_icon()
 
 
 if __name__ == "__main__":

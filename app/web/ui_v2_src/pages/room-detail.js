@@ -535,6 +535,10 @@
     }
 
     /* ── ④ 运行日志 ───────────────────────────────────────────── */
+    /* 自动刷新只重画日志内容区（logHost），不整页 render()：
+       以前 4 秒一次 ui.clear(root)，正在操作的下拉/开关会被重建、滚动也被重置。 */
+    var logHost = null;
+
     function loadLog(silent) {
       if (!silent) { log.phase = 'loading'; render(); }
       log.busy = true;
@@ -542,11 +546,34 @@
         log.lines = linesOf(res);
         log.total = (res && res.total) || log.lines.length;
         log.phase = 'ready'; log.err = ''; log.busy = false;
-        render();
-        if (log.stick) stickToBottom();
+        if (silent && logHost && logHost.isConnected && tab === 'log') {
+          paintLog();
+        } else {
+          render();
+          if (log.stick) stickToBottom();
+        }
       }, function (e) {
-        log.phase = 'error'; log.err = errText(e); log.busy = false; render();
+        log.phase = 'error'; log.err = errText(e); log.busy = false;
+        if (silent && logHost && logHost.isConnected && tab === 'log') paintLog();
+        else render();
       });
+    }
+
+    /** 只重画日志内容区；保留滚动位置（stick 时贴底） */
+    function paintLog() {
+      if (!logHost) return;
+      var oldPre = logHost.querySelector('.rm-log');
+      var oldScroll = oldPre ? oldPre.scrollTop : 0;
+      var oldHeight = oldPre ? oldPre.scrollHeight : 0;
+      ui.clear(logHost);
+      logHost.appendChild(logBody());
+      var pre = logHost.querySelector('.rm-log');
+      if (!pre) return;
+      if (log.stick) { pre.scrollTop = pre.scrollHeight; return; }
+      if (oldScroll > 0) {
+        var delta = pre.scrollHeight - oldHeight;
+        pre.scrollTop = Math.max(0, oldScroll + (delta > 0 ? delta : 0));
+      }
     }
 
     function linesOf(res) {
@@ -696,7 +723,14 @@
       if (tab === 'ranking') card.appendChild(rankPanel());
       if (tab === 'export') card.appendChild(exportPanel());
       if (tab === 'log') card.appendChild(logToolbar());
-      card.appendChild(bodyOfTab());
+      if (tab === 'log') {
+        logHost = h('div', { class: 'log-host' });
+        logHost.appendChild(bodyOfTab());
+        card.appendChild(logHost);
+      } else {
+        logHost = null;
+        card.appendChild(bodyOfTab());
+      }
       return card;
     }
 

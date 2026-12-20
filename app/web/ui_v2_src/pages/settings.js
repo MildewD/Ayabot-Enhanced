@@ -40,10 +40,11 @@
   function hour(v, d) { var n = Math.round(Number(v)); return isFinite(n) ? Math.min(23, Math.max(0, n)) : d; }
   function s(v) { return v === null || v === undefined ? '' : String(v); }
 
-  /** 多模板列表的字段规格（内联编辑器与共享 listEditor 共用一套） */
-  function tplFields() {
+  /** 多模板列表的字段规格（内联编辑器与共享 listEditor 共用一套）
+   *  ph 让各类感谢的占位符提示各自不同，避免全都写着"欢迎 …"。 */
+  function tplFields(ph) {
     return [
-      { key: 'text', label: '模板内容', type: 'textarea', width: 'full', placeholder: '欢迎 {uname} 来到直播间~' },
+      { key: 'text', label: '模板内容', type: 'textarea', width: 'full', placeholder: ph || '欢迎 {uname} 来到直播间~' },
       { key: 'time', label: '生效时段', type: 'time-range', width: 'full' }
     ];
   }
@@ -61,7 +62,7 @@
    */
   var SCHEMA = [
     {
-      key: 'base', label: '基础', icon: 'rooms', desc: '机器人身份与直播间标识。改完要重启房间服务才生效。',
+      key: 'base', label: '基础', domain: 'sys', icon: 'rooms', desc: '机器人身份与直播间标识。改完要重启房间服务才生效。',
       items: [
         { p: 'bot_name', label: '机器人名称', ph: 'ayabot', hint: '弹幕与日志里显示的名字' },
         { p: 'room_display_id', t: 'number', label: '直播间短号', hint: '直播间地址栏里的数字短号' },
@@ -69,132 +70,271 @@
       ]
     },
     {
-      key: 'limit', label: '限流与冷却', icon: 'clock', desc: '发太快会被 B 站风控，这里决定节奏。',
-      items: [
-        { p: 'rate_limit.send_interval_seconds', t: 'number', label: '发送间隔（秒）', step: '0.1', hint: '两条消息之间的最小间隔，1.2 左右比较稳' },
-        { p: 'rate_limit.reply_delay_seconds', t: 'number', label: '回复延迟（秒）', step: '0.1', hint: '收到弹幕后等多久再回，稍等显得像真人' },
-        { p: 'rate_limit.retry_count', t: 'number', label: '失败重试次数' },
-        { p: 'rate_limit.max_queue_size', t: 'number', label: '发送队列上限', hint: '队列超过这个长度会丢弃最早的待发消息' },
-        { p: 'cooldown.welcome_user_seconds', t: 'number', label: '同一用户欢迎冷却（秒）', hint: '0 = 不限制' },
-        { p: 'cooldown.thanks_user_seconds', t: 'number', label: '同一用户感谢冷却（秒）', hint: '0 = 不限制，礼物多时建议 30 以上' }
-      ]
-    },
-    {
-      key: 'greet', label: '欢迎与感谢', icon: 'chat', desc: '进房、送礼、点赞、转发、关注、上舰的自动回复。{uname} 是用户名，{gift_name} 是礼物名。',
-      items: [
-        { p: 'features.welcome_enabled', t: 'switch', label: '进房欢迎' },
-        { p: 'features.welcome_template', t: 'textarea', label: '欢迎文案', wide: true, ph: '欢迎 {uname} 来到直播间~' },
-        { p: 'features.connected_message_enabled', t: 'switch', label: '开播连接提示', hint: '机器人连上直播间时发一条' },
-        { p: 'features.connected_message', t: 'textarea', label: '连接提示文案', wide: true },
-        { p: 'features.thanks_enabled', t: 'switch', label: '礼物感谢' },
-        { p: 'features.thanks_template', t: 'textarea', label: '礼物感谢文案', wide: true, ph: '感谢 {uname} 送出的 {gift_name} x{gift_num}' },
-        { p: 'features.guard_thanks_enabled', t: 'switch', label: '大航海感谢', hint: '开通/续费舰长、提督、总督时感谢' },
-        { p: 'features.guard_thanks_template_captain', t: 'textarea', label: '舰长感谢', wide: true },
-        { p: 'features.guard_thanks_template_commander', t: 'textarea', label: '提督感谢', wide: true },
-        { p: 'features.guard_thanks_template_governor', t: 'textarea', label: '总督感谢', wide: true },
-        { p: 'features.guard_thanks_template_default', t: 'textarea', label: '其它大航海感谢', wide: true, ph: '感谢 {uname} 的大航海 ({guard_type}) x{months}' },
-        { p: 'features.like_thanks_enabled', t: 'switch', label: '点赞感谢' },
-        { p: 'features.like_thanks_template', label: '点赞感谢文案', ph: '感谢 {uname} 的点赞~' },
-        { p: 'features.share_thanks_enabled', t: 'switch', label: '转发感谢' },
-        { p: 'features.share_thanks_template', label: '转发感谢文案', ph: '感谢分享直播间~' },
-        { p: 'features.follow_thanks_enabled', t: 'switch', label: '关注感谢' },
-        { p: 'features.follow_thanks_template', label: '关注感谢文案', ph: '感谢 {uname} 的关注~' },
-        { p: 'features.use_chinese_numbers', t: 'switch', label: '数字转中文（局部）', hint: '盲盒等回复里的数字转成中文，绕开数字风控' },
-        { p: 'features.use_chinese_numbers_global', t: 'switch', label: '数字转中文（全局）', hint: '所有回复都转，覆盖上面的局部开关' }
-      ]
-    },
-    {
-      key: 'adv', label: '进阶欢迎', icon: 'gift', desc: '多模板、按时段随机、大航海与荣耀等级专属欢迎。',
-      items: [
-        { p: 'features.guard_welcome_enabled', t: 'switch', label: '大航海进房欢迎', hint: '舰长/提督/总督进房时的专属欢迎，优先级高于普通欢迎' },
-        { p: 'features.guard_welcome_templates', t: 'guardmap', label: '大航海欢迎（单条）', wide: true, hint: '每个等级一条，留空则用普通欢迎' },
+      key: 'limit', label: '限流与冷却', domain: 'sys', icon: 'clock', desc: '发太快会被 B 站风控，这里决定节奏。',
+      sections: [
         {
-          p: 'features.guard_welcome_templates_list', t: 'guardlist', label: '大航海欢迎（多模板）', wide: true,
-          hint: '每个等级可配多条，按时段随机挑一条；有内容时覆盖上面的单条'
-        },
-        {
-          p: 'features.welcome_templates_list', t: 'list', label: '进房欢迎（多模板）', wide: true,
-          sub: '每条可设生效时段，机器人每次随机选一条当前时段生效的；留空则用上面的单条模板',
-          empty: '还没有多模板，加一条就会覆盖单条欢迎文案。',
-          fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
-          validate: tplValidate, le: { fields: tplFields() }
-        },
-        {
-          p: 'features.welcome_templates_for_uids', t: 'uidmap', label: '指定 UID 专属欢迎', wide: true,
-          sub: '给特定用户单独的欢迎文案，优先于通用模板',
-          fields: [
-            { key: 'uid', label: '用户 UID', type: 'number' },
-            { key: 'template', label: '专属欢迎文案', type: 'textarea', width: 'full' }
+          key: 'send', label: '发送节奏', open: false,
+          items: [
+            { p: 'rate_limit.send_interval_seconds', t: 'number', label: '发送间隔（秒）', step: '0.1', hint: '两条消息之间的最小间隔，1.2 左右比较稳' },
+            { p: 'rate_limit.reply_delay_seconds', t: 'number', label: '回复延迟（秒）', step: '0.1', hint: '收到弹幕后等多久再回，稍等显得像真人' },
+            { p: 'rate_limit.retry_count', t: 'number', label: '失败重试次数' },
+            { p: 'rate_limit.max_queue_size', t: 'number', label: '发送队列上限', hint: '队列超过这个长度会丢弃最早的待发消息' }
           ]
         },
-        { p: 'features.honor_welcome_enabled', t: 'switch', label: '荣耀等级欢迎', hint: '粉丝勋章等级达标的用户进房时专属欢迎' },
-        { p: 'features.honor_welcome_min_level', t: 'number', label: '荣耀等级门槛', hint: '粉丝勋章等级 ≥ 此值时触发' },
-        { p: 'features.honor_welcome_template', t: 'textarea', label: '荣耀欢迎文案', wide: true, ph: '欢迎荣耀{uname}进入直播间~' },
         {
-          p: 'features.honor_welcome_templates_list', t: 'list', label: '荣耀欢迎（多模板）', wide: true,
-          sub: '多条按时段随机', empty: '还没有多模板。',
-          fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
-          validate: tplValidate, le: { fields: tplFields() }
+          key: 'cd', label: '同一用户冷却', open: false,
+          items: [
+            { p: 'cooldown.welcome_user_seconds', t: 'number', label: '同一用户欢迎冷却（秒）', hint: '0 = 不限制' },
+            { p: 'cooldown.thanks_user_seconds', t: 'number', label: '同一用户感谢冷却（秒）', hint: '0 = 不限制，礼物多时建议 30 以上' }
+          ]
         }
       ]
     },
     {
-      key: 'periodic', label: '定时消息', icon: 'clock', desc: '每隔一段时间自动发一条，用来提醒关注/引导互动。',
-      items: [
-        { p: 'features.periodic_message_enabled', t: 'switch', label: '定时消息' },
-        { p: 'features.periodic_message_interval_seconds', t: 'number', label: '间隔（秒）', hint: '600 = 10 分钟' },
-        { p: 'features.periodic_message_template', t: 'textarea', label: '单条文案', wide: true, ph: '点个关注不迷路~' },
+      key: 'greet', label: '欢迎与感谢', icon: 'chat', domain: 'greet', full: true,
+      desc: '进房、送礼、点赞、转发、关注、上舰的自动回复。{uname} 是用户名，{gift_name} 是礼物名。',
+      /* 24 项拆成 3 个小节，默认全部收起：进页面先看到清单，而不是七屏文本框。
+         单条模板已并入列表（config._merge_single_into_list），所以这里
+         每类只剩一个表格，不再有「单条 + 多模板」两份重复。 */
+      sections: [
         {
-          p: 'features.periodic_messages_list', t: 'list', label: '多模板轮播', wide: true,
-          sub: '多条按时段随机，有内容时覆盖上面的单条',
-          empty: '还没有多模板，加一条就会覆盖单条文案。',
-          fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
-          validate: tplValidate, le: { fields: tplFields() }
-        }
-      ]
-    },
-    {
-      key: 'blindbox', label: '盲盒', icon: 'gift', desc: '盲盒统计与玻璃心模式（亏损时隐藏真实收益）。{count} 个数、{cost} 花费、{profit} 收益。',
-      items: [
-        { p: 'features.blindbox_enabled', t: 'switch', label: '盲盒统计' },
-        { p: 'features.blindbox_glassheart_enabled', t: 'switch', label: '玻璃心模式', hint: '开出的盲盒亏损时，用下面这句话搪塞过去' },
-        { p: 'features.blindbox_glassheart_reply', label: '玻璃心回复', ph: '服务器繁忙，请稍后重试' },
-        { p: 'features.blindbox_no_gift', label: '无送礼记录时的回复' },
-        { p: 'features.blindbox_no_blindbox', label: '有送礼但无盲盒时的回复' },
-        { p: 'features.blindbox_result_today', t: 'textarea', label: '今日战报模板', wide: true, ph: '今日盲盒共{count}个，花费{cost}，收益{profit}' },
-        { p: 'features.blindbox_result_monthly', t: 'textarea', label: '本月战报模板', wide: true, ph: '本月盲盒共{count}个，花费{cost}，收益{profit}' }
-      ]
-    },
-    {
-      key: 'pk', label: 'PK 与其它事件', icon: 'shield', desc: 'PK 开始/结束播报，以及未开播时是否继续运行。',
-      items: [
-        { p: 'features.pk_report_enabled', t: 'switch', label: 'PK 开始播报' },
-        { p: 'features.pk_report_template', t: 'textarea', label: 'PK 开始模板', wide: true, ph: 'PK开始！对手{opponent}，{fans}粉，{guards}，{audience}观众，贡献{score}' },
-        { p: 'features.pk_end_report_enabled', t: 'switch', label: 'PK 结束播报', hint: '默认关闭：胜负判定易受 B 站接口波动影响' },
-        { p: 'features.pk_end_template', t: 'textarea', label: 'PK 结束模板', wide: true, ph: '{result} 我方分数{score}' },
-        { p: 'features.run_when_not_live', t: 'switch', label: '未开播也保持运行', hint: '未开播也连着弹幕服务器（测试用，开启后不会自动断连）' }
-      ]
-    },
-    {
-      key: 'data', label: '弹幕与数据', icon: 'terminal', desc: '记录了多久、留多少，影响弹幕页与排行榜能看到的历史。',
-      items: [
-        { p: 'features.danmaku_log_enabled', t: 'switch', label: '弹幕记录', hint: '关掉后不再记新弹幕；已有弹幕不会因此被删除（下面的天数与条数上限都不再生效）' },
-        {
-          p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, ph: '0（不限制）',
-          hint: '0 = 不限制（默认，只受磁盘空间约束）。填了正数才按条数封顶：每记一条就删掉最旧的。和下面的「保留天数」是两个独立维度，任一为 0 则该维度不限制'
+          key: 'in', label: '进房与连接', open: false,
+          items: [
+            { p: 'features.welcome_enabled', t: 'switch', label: '进房欢迎' },
+            { p: 'features.connected_message_enabled', t: 'switch', label: '开播连接提示', hint: '机器人连上直播间时发一条' },
+            { p: 'features.connected_message', t: 'textarea', label: '连接提示文案' }
+          ]
         },
         {
-          p: 'features.danmaku_retention_days', t: 'number', label: '弹幕保留天数', min: 0, max: 3650,
-          hint: '0 = 永久保留（默认 15 天）。注意：上面的「弹幕记录」开关关掉时，本项不生效，已有弹幕不会被删除'
+          key: 'gift', label: '礼物与大航海', open: false,
+          items: [
+        { p: 'features.thanks_enabled', t: 'switch', label: '礼物感谢' },
+        {
+          p: 'features.thanks_templates_list', t: 'list', label: '礼物感谢文案', wide: true,
+          sub: '多条按时段随机挑一条；可用 {uname} {gift_name} {gift_num}',
+          defaultText: '感谢 {uname} 送出的 {gift_name} x{gift_num}',
+          empty: '还没有文案，点下面加一条。',
+          fields: tplFields('感谢 {uname} 送出的 {gift_name} x{gift_num}'), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+          validate: tplValidate, le: { fields: tplFields('感谢 {uname} 送出的 {gift_name} x{gift_num}') }
+        },
+        { p: 'features.guard_thanks_enabled', t: 'switch', label: '大航海感谢', hint: '开通/续费舰长、提督、总督时感谢' },
+        {
+          p: 'features.guard_thanks_templates_list', t: 'guardlist', label: '大航海感谢文案', wide: true,
+          hint: '每个等级可配多条，按时段随机挑一条',
+          defaults: {
+            captain: '感谢 {uname} 开通舰长 x{months}',
+            commander: '感谢 {uname} 开通提督 x{months}',
+            governor: '感谢 {uname} 开通总督 x{months}'
+          }
+        }
+          ]
         },
         {
-          p: 'features.gift_retention_days', t: 'number', label: '礼物数据保留天数', min: 0, max: 3650,
-          hint: '0 = 永久保存（默认 733 天，约 2 年）。清理在机器人启动时执行，超过天数的礼物与上舰记录会被删除'
+          key: 'react', label: '点赞 / 转发 / 关注', open: false,
+          items: [
+        { p: 'features.like_thanks_enabled', t: 'switch', label: '点赞感谢' },
+        {
+          p: 'features.like_thanks_templates_list', t: 'list', label: '点赞感谢文案', wide: true,
+          sub: '多条按时段随机挑一条',
+          defaultText: '感谢 {uname} 的点赞~',
+          empty: '还没有文案，点下面加一条。',
+          fields: tplFields('感谢 {uname} 的点赞~'), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+          validate: tplValidate, le: { fields: tplFields('感谢 {uname} 的点赞~') }
+        },
+        { p: 'features.share_thanks_enabled', t: 'switch', label: '转发感谢' },
+        {
+          p: 'features.share_thanks_templates_list', t: 'list', label: '转发感谢文案', wide: true,
+          sub: '多条按时段随机挑一条',
+          defaultText: '感谢分享直播间~',
+          empty: '还没有文案，点下面加一条。',
+          fields: tplFields('感谢分享直播间~'), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+          validate: tplValidate, le: { fields: tplFields('感谢分享直播间~') }
+        },
+        { p: 'features.follow_thanks_enabled', t: 'switch', label: '关注感谢' },
+        {
+          p: 'features.follow_thanks_templates_list', t: 'list', label: '关注感谢文案', wide: true,
+          sub: '多条按时段随机挑一条',
+          defaultText: '感谢 {uname} 的关注~',
+          empty: '还没有文案，点下面加一条。',
+          fields: tplFields('感谢 {uname} 的关注~'), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+          validate: tplValidate, le: { fields: tplFields('感谢 {uname} 的关注~') }
+        },
+        { p: 'features.use_chinese_numbers', t: 'switch', label: '数字转中文（局部）', hint: '盲盒等回复里的数字转成中文，绕开数字风控' },
+        { p: 'features.use_chinese_numbers_global', t: 'switch', label: '数字转中文（全局）', hint: '所有回复都转，覆盖上面的局部开关' }
+          ]
         }
       ]
     },
     {
-      key: 'kw', label: '关键词回复', icon: 'chat', desc: '命中关键词就自动回复，不走 AI。规则可增删改，支持限定 UID 与包含/精确匹配。',
+      key: 'adv', label: '进阶欢迎', domain: 'greet', icon: 'gift', full: true, desc: '多模板、按时段随机、大航海与荣耀等级专属欢迎。',
+      sections: [
+        {
+          key: 'guard', label: '大航海专属欢迎', open: false,
+          items: [
+            { p: 'features.guard_welcome_enabled', t: 'switch', label: '大航海进房欢迎', hint: '舰长/提督/总督进房时的专属欢迎，优先级高于普通欢迎' },
+            {
+              p: 'features.guard_welcome_templates_list', t: 'guardlist', label: '大航海欢迎文案', wide: true,
+              hint: '每个等级可配多条，按时段随机挑一条',
+              defaults: {
+                captain: '欢迎舰长 {uname} 登船~',
+                commander: '欢迎提督 {uname} 登船~',
+                governor: '欢迎总督 {uname} 登船~'
+              }
+            }
+          ]
+        },
+        {
+          key: 'multi', label: '进房欢迎多模板', open: false,
+          items: [
+            {
+              p: 'features.welcome_templates_list', t: 'list', label: '进房欢迎文案', wide: true,
+              sub: '每条可设生效时段，机器人每次随机选一条当前时段生效的；不配则用下面的默认',
+              defaultText: '欢迎 {uname} 来到直播间~',
+              empty: '还没有文案，点下面加一条。',
+              fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+              validate: tplValidate, le: { fields: tplFields() }
+            },
+            {
+              p: 'features.welcome_templates_for_uids', t: 'uidmap', label: '指定 UID 专属欢迎', wide: true,
+              sub: '给特定用户单独的欢迎文案，优先于通用模板',
+              fields: [
+                { key: 'uid', label: '用户 UID', type: 'number' },
+                { key: 'template', label: '专属欢迎文案', type: 'textarea', width: 'full' }
+              ]
+            }
+          ]
+        },
+        {
+          key: 'honor', label: '荣耀等级欢迎', open: false,
+          items: [
+            { p: 'features.honor_welcome_enabled', t: 'switch', label: '荣耀等级欢迎', hint: '粉丝勋章等级达标的用户进房时专属欢迎' },
+            { p: 'features.honor_welcome_min_level', t: 'number', label: '荣耀等级门槛', hint: '粉丝勋章等级 ≥ 此值时触发' },
+            {
+              p: 'features.honor_welcome_templates_list', t: 'list', label: '荣耀欢迎文案', wide: true,
+              sub: '多条按时段随机',
+              defaultText: '欢迎荣耀{uname}进入直播间~', empty: '还没有文案，点下面加一条。',
+              fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+              validate: tplValidate, le: { fields: tplFields() }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      key: 'periodic', label: '定时消息', domain: 'greet', icon: 'clock', desc: '每隔一段时间自动发一条，用来提醒关注/引导互动。',
+      sections: [
+        {
+          key: 'sw', label: '开关与节奏', open: false,
+          items: [
+            { p: 'features.periodic_message_enabled', t: 'switch', label: '定时消息' },
+            { p: 'features.periodic_message_interval_seconds', t: 'number', label: '间隔（秒）', hint: '600 = 10 分钟' }
+          ]
+        },
+        {
+          key: 'tpl', label: '消息内容', open: false,
+          items: [
+            {
+              p: 'features.periodic_messages_list', t: 'list', label: '定时消息文案', wide: true,
+              sub: '多条按时段随机挑一条',
+              defaultText: '点个关注不迷路~',
+              empty: '还没有文案，点下面加一条。',
+              fields: tplFields(), blank: tplBlank, inItem: tplIn, outItem: tplOut, itemTitle: tplTitle,
+              validate: tplValidate, le: { fields: tplFields() }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      key: 'blindbox', label: '盲盒', domain: 'inter', icon: 'gift', desc: '盲盒统计与玻璃心模式（亏损时隐藏真实收益）。{count} 个数、{cost} 花费、{profit} 收益。',
+      sections: [
+        {
+          key: 'main', label: '统计与玻璃心', open: false,
+          items: [
+            { p: 'features.blindbox_enabled', t: 'switch', label: '盲盒统计' },
+            { p: 'features.blindbox_glassheart_enabled', t: 'switch', label: '玻璃心模式', hint: '开出的盲盒亏损时，用下面这句话搪塞过去' },
+            { p: 'features.blindbox_glassheart_reply', label: '玻璃心回复', ph: '服务器繁忙，请稍后重试' }
+          ]
+        },
+        {
+          key: 'merge', label: '连发合并', open: false,
+          items: [
+            {
+              p: 'features.blindbox_merge_enabled', t: 'switch', label: '合并连开的盲盒',
+              hint: '连开 N 个盲盒时不再逐条感谢，停手后只发一条「文案 + 这波总盈亏」。既避免刷屏，也降低触发频率风控的概率'
+            },
+            {
+              p: 'features.blindbox_merge_window_seconds', t: 'number', label: '静默多久后结算（秒）', min: 1,
+              hint: '连送期间会一直顺延，停手满这么多秒才发。建议 6~10 秒'
+            },
+            {
+              p: 'features.blindbox_merge_template', t: 'textarea', label: '合并文案',
+              ph: '感谢 {uname} 送出的 {gift_name} x{gift_num}，{count} 连开，合计 {profit}电池',
+              hint: '可用 {uname} {gift_name} {gift_num}（总件数）{count}（连开次数）{cost} 总花费 {actual} 总开出 {profit} 净盈亏'
+            }
+          ]
+        },
+        {
+          key: 'reply', label: '回复文案', open: false,
+          items: [
+            { p: 'features.blindbox_no_gift', label: '无送礼记录时的回复' },
+            { p: 'features.blindbox_no_blindbox', label: '有送礼但无盲盒时的回复' },
+            { p: 'features.blindbox_result_today', t: 'textarea', label: '今日战报模板', ph: '今日盲盒共{count}个，花费{cost}，收益{profit}' },
+            { p: 'features.blindbox_result_monthly', t: 'textarea', label: '本月战报模板', ph: '本月盲盒共{count}个，花费{cost}，收益{profit}' }
+          ]
+        }
+      ]
+    },
+    {
+      key: 'pk', label: 'PK 与其它事件', domain: 'sys', icon: 'shield', desc: 'PK 开始/结束播报，以及未开播时是否继续运行。',
+      sections: [
+        {
+          key: 'pk', label: 'PK 播报', open: false,
+          items: [
+            { p: 'features.pk_report_enabled', t: 'switch', label: 'PK 开始播报' },
+            { p: 'features.pk_report_template', t: 'textarea', label: 'PK 开始模板', ph: 'PK开始！对手{opponent}，{fans}粉，{guards}，{audience}观众，贡献{score}' },
+            { p: 'features.pk_end_report_enabled', t: 'switch', label: 'PK 结束播报', hint: '默认关闭：胜负判定易受 B 站接口波动影响' },
+            { p: 'features.pk_end_template', t: 'textarea', label: 'PK 结束模板', ph: '{result} 我方分数{score}' }
+          ]
+        },
+        {
+          key: 'misc', label: '其它', open: false,
+          items: [
+            { p: 'features.run_when_not_live', t: 'switch', label: '未开播也保持运行', hint: '未开播也连着弹幕服务器（测试用，开启后不会自动断连）' }
+          ]
+        }
+      ]
+    },
+    {
+      key: 'data', label: '弹幕与数据', domain: 'data', icon: 'terminal', desc: '记录了多久、留多少，影响弹幕页与排行榜能看到的历史。',
+      sections: [
+        {
+          key: 'dm', label: '弹幕记录', open: false,
+          items: [
+            { p: 'features.danmaku_log_enabled', t: 'switch', label: '弹幕记录', hint: '关掉后不再记新弹幕；已有弹幕不会因此被删除（下面的天数与条数上限都不再生效）' },
+            {
+              p: 'features.danmaku_log_max_entries', t: 'number', label: '最多保存条数', min: 0, ph: '0（不限制）',
+              hint: '0 = 不限制（默认，只受磁盘空间约束）。填了正数才按条数封顶：每记一条就删掉最旧的。和下面的「保留天数」是两个独立维度，任一为 0 则该维度不限制'
+            },
+            {
+              p: 'features.danmaku_retention_days', t: 'number', label: '弹幕保留天数', min: 0, max: 3650,
+              hint: '0 = 永久保留（默认 15 天）。注意：上面的「弹幕记录」开关关掉时，本项不生效，已有弹幕不会被删除'
+            }
+          ]
+        },
+        {
+          key: 'ret', label: '礼物数据', open: false,
+          items: [
+            {
+              p: 'features.gift_retention_days', t: 'number', label: '礼物数据保留天数', min: 0, max: 3650,
+              hint: '0 = 永久保存（默认 733 天，约 2 年）。清理在机器人启动时执行，超过天数的礼物与上舰记录会被删除'
+            }
+          ]
+        }
+      ]
+    },
+    {
+      key: 'kw', label: '关键词回复', domain: 'inter', icon: 'chat', desc: '命中关键词就自动回复，不走 AI。规则可增删改，支持限定 UID 与包含/精确匹配。',
       items: [
         { p: 'keyword_reply.enabled', t: 'switch', label: '关键词自动回复' },
         { p: 'keyword_reply.cooldown', t: 'number', label: '同一关键词冷却（秒）' },
@@ -207,7 +347,7 @@
       ]
     },
     {
-      key: 'filter', label: '过滤与名单', icon: 'shield', desc: '黑名单、屏蔽词，以及给单个用户开小灶。',
+      key: 'filter', label: '过滤与名单', domain: 'inter', icon: 'shield', desc: '黑名单、屏蔽词，以及给单个用户开小灶。',
       items: [
         {
           p: 'features.uid_blacklist', t: 'list', label: 'UID 黑名单', wide: true,
@@ -272,23 +412,42 @@
       ]
     },
     {
-      key: 'fortune', label: '自定义签文', icon: 'bookmark', desc: '#抽签 命令的签文内容。每个等级可填多条，抽签时随机选一条，留空用默认。',
+      key: 'fortune', label: '自定义签文', domain: 'inter', icon: 'bookmark', desc: '#抽签 命令的签文内容。每个等级可填多条，抽签时随机选一条，留空用默认。',
       items: [
         { p: 'custom_fortunes', t: 'fortune', label: '签文', wide: true }
       ]
     },
     {
-      key: 'runtime', label: '运行参数', icon: 'sliders', desc: '轮询节奏、日志、WebUI 绑定地址，以及指令前缀相关的开关。',
-      items: [
-        { p: 'runtime.poll_interval_seconds', t: 'number', label: '轮询间隔（秒）' },
-        { p: 'runtime.timezone', label: '时区', ph: 'Asia/Shanghai', hint: '影响定时消息与签文的时段判断' },
-        { p: 'runtime.log_level', t: 'select', label: '日志级别', options: OPTS.logLevel },
-        { p: 'features.allow_bare_commands', t: 'switch', label: '允许不带 # 的指令', hint: '不加 # 也能触发 #签到 之类的指令' },
-        { p: 'features.llm_bare_trigger', t: 'switch', label: 'AI 免 # 前缀唤醒', hint: '弹幕开头就是唤醒词即触发 AI' },
-        { p: 'features.llm_keyword_trigger', t: 'switch', label: '包含唤醒词即触发 AI', hint: '需要先打开上面的「AI 免 # 前缀唤醒」' },
-        { p: 'web_ui.host', label: 'WebUI 监听地址', ph: '0.0.0.0', hint: '改了要重启服务才生效' },
-        { p: 'web_ui.port', t: 'number', label: 'WebUI 端口' },
-        { p: 'web_ui.api_domain', label: 'API 域名', ph: 'https://example.com', hint: '给外部调用用的地址，留空则用本机地址' }
+      key: 'runtime', label: '运行参数', domain: 'sys', icon: 'sliders', desc: '轮询节奏、日志、WebUI 绑定地址，以及指令前缀相关的开关。',
+      sections: [
+        {
+          key: 'core', label: '运行与日志', open: false,
+          items: [
+            { p: 'runtime.poll_interval_seconds', t: 'number', label: '轮询间隔（秒）' },
+            { p: 'runtime.timezone', label: '时区', ph: 'Asia/Shanghai', hint: '影响定时消息与签文的时段判断' },
+            { p: 'runtime.log_level', t: 'select', label: '日志级别', options: OPTS.logLevel },
+            {
+              p: 'features.danmaku_max_chars', t: 'number', label: '单条字数上限', min: 0,
+              hint: '0 = 不截断（默认），长度交给 B站 自己判断。填数字才截断，且会在标点处断开、不会把字切一半。除非确定被拒收，否则留 0'
+            }
+          ]
+        },
+        {
+          key: 'cmd', label: '指令触发方式', open: false,
+          items: [
+            { p: 'features.allow_bare_commands', t: 'switch', label: '允许不带 # 的指令', hint: '不加 # 也能触发 #签到 之类的指令' },
+            { p: 'features.llm_bare_trigger', t: 'switch', label: 'AI 免 # 前缀唤醒', hint: '弹幕开头就是唤醒词即触发 AI' },
+            { p: 'features.llm_keyword_trigger', t: 'switch', label: '包含唤醒词即触发 AI', hint: '需要先打开上面的「AI 免 # 前缀唤醒」' }
+          ]
+        },
+        {
+          key: 'web', label: 'WebUI 绑定', open: false,
+          items: [
+            { p: 'web_ui.host', label: 'WebUI 监听地址', ph: '0.0.0.0', hint: '改了要重启服务才生效' },
+            { p: 'web_ui.port', t: 'number', label: 'WebUI 端口' },
+            { p: 'web_ui.api_domain', label: 'API 域名', ph: 'https://example.com', hint: '给外部调用用的地址，留空则用本机地址' }
+          ]
+        }
       ]
       /* 这里刻意不放 llm.* —— 那些人设/模型字段统一在「AI 回复」标签里改。
          同一个字段开两个入口，正是「改了不生效 / 不知道改的是哪份」的源头。 */
@@ -307,7 +466,7 @@
       { p: 'llm.temperature', t: 'number', label: 'temperature', step: '0.1', hint: '0~2，越高越随机' },
       { p: 'llm.top_p', t: 'number', label: 'top_p', step: '0.05', hint: '0~1，采样范围' },
       { p: 'llm.max_tokens', t: 'number', label: 'max_tokens', hint: '单次回复长度上限' },
-      { p: 'llm.system_prompt', t: 'textarea', label: '人设（system_prompt）', wide: true, rows: 4,
+      { p: 'llm.system_prompt', t: 'textarea', label: '人设（system_prompt）', rows: 4,
         hint: '这个房间的机器人说话就是这个口径。保存后需重启该房间才生效 —— 想先看效果就点右边的「试一句」。' },
       { p: 'llm.context.enabled', t: 'switch', label: '对话上下文' },
       { p: 'llm.context.mode', t: 'select', label: '上下文隔离方式', options: OPTS.ctxMode },
@@ -354,6 +513,39 @@
     { key: 'governor', label: '总督' }
   ];
 
+  /* 四个域：把 12 个分组按「他现在想干什么」重新归类，
+     左栏点域 = 只显示这个域的组，不必滚过全部 78 项。 */
+  var DOMAINS = [
+    { key: 'all', label: '全部', icon: 'dots' },
+    { key: 'greet', label: '迎宾', icon: 'chat', desc: '谁进来了、送了礼、点了赞，机器人说什么' },
+    { key: 'inter', label: '互动', icon: 'gift', desc: '关键词、屏蔽、签文、盲盒这类按事件触发的回复' },
+    { key: 'data', label: '数据', icon: 'terminal', desc: '弹幕与礼物记录留多久、留多少' },
+    { key: 'sys', label: '系统', icon: 'sliders', desc: '身份、限流、运行参数、PK 播报' }
+  ];
+
+  /* 分节折叠状态：sessionStorage 记住，刷新后还保持上次展开的样子。
+     键名带版本号 v2：2026-12-09 把所有小节改成默认收起，
+     不换键的话老用户浏览器里缓存的"全展开"会盖掉新默认值。 */
+  var SEC_STORE_KEY = 'ayabot.v2.cfgSections.v2';
+  var _secCache = null;
+  function _secLoad() {
+    if (_secCache) return _secCache;
+    try { _secCache = JSON.parse(sessionStorage.getItem(SEC_STORE_KEY) || '{}') || {}; }
+    catch (e) { _secCache = {}; }
+    return _secCache;
+  }
+  function secOpen(groupKey, secKey, dflt) {
+    var m = _secLoad()[groupKey];
+    if (!m || !(secKey in m)) return dflt;
+    return !!m[secKey];
+  }
+  function secSet(groupKey, secKey, open) {
+    var m = _secLoad();
+    if (!m[groupKey]) m[groupKey] = {};
+    m[groupKey][secKey] = !!open;
+    try { sessionStorage.setItem(SEC_STORE_KEY, JSON.stringify(m)); } catch (e) { /* 隐私模式忽略 */ }
+  }
+
   /* ══ 路径读写 ══════════════════════════════════════════════════ */
   function getPath(obj, path) {
     var seg = String(path).split('.'), v = obj, i;
@@ -398,7 +590,9 @@
       llmReveal: false,
       busy: false,
       testText: '', testReply: '', testBusy: false,
-      hitN: 0, flashPath: ''
+      hitN: 0, flashPath: '',
+      domain: 'all',        // 当前域：all | greet | inter | data | sys
+      devView: false        // 开发者视图：显示每行的 config_to_dict 键名
     };
 
     var root = null, panes = {}, active = null, node = null;
@@ -520,51 +714,162 @@
       return h('input', { class: 'inp', type: 'text', placeholder: f.ph || '', value: s(val), oninput: function (e) { onChange(e.target.value); } });
     }
 
-    /* ── 内联列表 + 共享 listEditor ──────────────────────────── */
+    /* ── 列表字段：表格行 + 单条编辑弹窗 ────────────────────────
+     * 以前一条一个卡片、每条都撑开输入框：14 条要翻好几屏，还看不出实际
+     * 发出去是什么样。改成表格 —— 一行一条，左原文右效果，点行才编辑。 */
+    var SAMPLE_VARS = {
+      uname: '小明', uid: '123456', gift_name: '小心心', gift_num: '3',
+      months: '1', guard_type: '舰长', guard_name: '舰长', level: '3',
+      price: '198', value: '198000', count: '12', cost: '360', profit: '+20',
+      opponent: '对家', fans: '1234', guards: '5', audience: '88',
+      score: '100', result: '胜利'
+    };
+    /* 把 {占位符} 换成示例值，让人一眼看到实际会发出去的句子 */
+    function sampleRender(text) {
+      return s(text).replace(/\{([a-zA-Z_]+)\}/g, function (m, k) {
+        var v = SAMPLE_VARS[k.toLowerCase()];
+        return v === undefined ? m : v;
+      });
+    }
+
     function inlineList(o) {
       var items = o.items;
-      var box = h('div', { class: 'lst' });
-      var cnt = h('span', { class: 'cnt', text: items.length + ' 条' });
+      var wrap = h('div', { class: 'trow-wrap' });
+      var cnt = h('span', { class: 'cnt' });
 
-      function commit() { o.onCommit(items); cnt.textContent = items.length + ' 条'; }
+      var hasText = o.fields.some(function (f) { return f.key === 'text'; });
+      var timeField = null;
+      o.fields.forEach(function (f) { if (f.type === 'time-range') timeField = f; });
+      /* 只有真含占位符时才开「效果」列，否则原文与效果完全一样，白占地方 */
+      var showSay = hasText && items.some(function (it) { return s(it.text).indexOf('{') >= 0; });
+      var mainKey = hasText ? 'text' : (o.fields[0] && o.fields[0].key);
 
-      function itemNode(it, i) {
-        var card = h('div', { class: 'lst-item' });
-        var titleNode = h('b', { text: o.itemTitle ? o.itemTitle(it, i) : '第 ' + (i + 1) + ' 条' });
-        card.appendChild(h('header', {}, [
-          titleNode,
-          h('span', { class: 'sp' }),
-          h('button', {
-            class: 'icon-btn', type: 'button', title: '删除这条', 'aria-label': '删除这条',
-            onclick: function () { items.splice(i, 1); commit(); redraw(); }
-          }, ui.svg('x', 14))
-        ]));
-        var body = h('div', { class: 'lst-f' });
+      function commit() { o.onCommit(items); redraw(); }
+
+      function cellText(f, it) {
+        var v = it[f.key === undefined ? mainKey : f.key];
+        if (f.type === 'time-range') {
+          var t = it[f.key] || {};
+          var a = hour(t.time_start, 0), b = hour(t.time_end, 23);
+          return (a === 0 && b === 23) ? '全天' : (a + ' — ' + b + ' 点');
+        }
+        if (Array.isArray(v)) return v.length ? v.join(' / ') : '—';
+        return s(v) || '—';
+      }
+
+      /* 次信息：不属于主列/时段的其它字段，压成一行小字挂主列下方 */
+      function extrasOf(it) {
+        return o.fields.filter(function (f) {
+          return f.key !== mainKey && f !== timeField && f.key !== 'text' && f.key !== 'uid';
+        }).map(function (f) {
+          var v = cellText(f, it);
+          return v === '—' ? null : f.label + ' ' + v;
+        }).filter(Boolean);
+      }
+
+      function openEdit(idx) {
+        var draft = clone(items[idx]);
+        var body = h('div', { class: 'trow-edit' });
         o.fields.forEach(function (f) {
-          var cell = h('div', { class: f.width === 'full' ? 'full' : '' });
+          var isLong = f.width === 'full' || f.type === 'textarea' || f.type === 'json';
+          var cell = h('div', { class: 'trow-edit-f' + (isLong ? ' full' : '') });
           cell.appendChild(h('span', { class: 'lst-lab', text: f.label }));
-          cell.appendChild(ctl(f, it[f.key], function (v) {
-            it[f.key] = v;
-            commit();
-            /* 标题跟着内容走：改关键词或时段时，条目标题要当场反映，否则用户看不到自己设的时段 */
-            if (o.itemTitle) titleNode.textContent = o.itemTitle(it, i);
-          }));
+          cell.appendChild(ctl(f, draft[f.key], function (v) { draft[f.key] = v; }));
           body.appendChild(cell);
         });
-        card.appendChild(body);
-        return card;
+        ui.dialog({
+          title: '编辑第 ' + (idx + 1) + ' 条' + (o.title ? ' · ' + o.title : ''),
+          body: body, wide: true,
+          actions: [{ text: '取消', value: false }, { text: '保存', value: true, primary: true }]
+        }).then(function (ok) {
+          if (!ok) return;
+          var msg = o.validate ? o.validate(draft, idx) : null;
+          if (msg) { ui.toast(msg, 'err'); return; }
+          items[idx] = draft;
+          commit();
+        });
       }
+
       function redraw() {
-        ui.clear(box);
-        if (!items.length) box.appendChild(h('p', { class: 'lst-empty', text: o.empty || '还没有条目，点下面按钮加一条。' }));
-        items.forEach(function (it, i) { box.appendChild(itemNode(it, i)); });
+        ui.clear(wrap);
+        cnt.textContent = items.length + ' 条';
+        /* 内置默认文案：编号 00，单独一行常驻在最上面。
+           它不占用户条目的编号（01 起），也不写进配置——
+           这样「内置兜底」和「我配的文案」一眼分得清，不会互相覆盖。 */
+        var showDefault = !!o.defaultText && !o.hideDefaultRow;
+
+        if (!items.length && !showDefault) {
+          wrap.appendChild(h('p', { class: 'lst-empty', text: o.empty || '还没有条目，点下面按钮加一条。' }));
+          return;
+        }
+
+        var cols = ['40px', 'minmax(0,1fr)'];
+        var heads = ['#', hasText ? '模板原文' : ((o.fields[0] && o.fields[0].label) || '内容')];
+        if (showSay || showDefault) { cols.push('minmax(0,1fr)'); heads.push('实际发送效果'); }
+        if (timeField) { cols.push('104px'); heads.push('生效时段'); }
+        cols.push('64px'); heads.push('');
+
+        var tbl = h('div', { class: 'trow-tbl' });
+        tbl.style.setProperty('--tcols', cols.join(' '));
+        tbl.appendChild(h('div', { class: 'trow-hd' }, heads.map(function (t) {
+          return h('span', { text: t });
+        })));
+
+        /* ── 00 默认行（只读）── */
+        if (showDefault) {
+          var dRow = h('div', { class: 'trow trow-default' });
+          dRow.appendChild(h('span', { class: 'idx', text: '00' }));
+          dRow.appendChild(h('div', { class: 'main' }, [
+            h('span', { class: 'txt', text: o.defaultText }),
+            h('em', { class: 'extra', text: '内置默认 · 你自己配了文案后就不再使用' })
+          ]));
+          if (showSay || showDefault) {
+            dRow.appendChild(h('span', { class: 'say', text: sampleRender(o.defaultText) }));
+          }
+          if (timeField) dRow.appendChild(h('span', { class: 'tm', text: '全天' }));
+          dRow.appendChild(h('span', { class: 'acts' }));
+          tbl.appendChild(dRow);
+        }
+
+        items.forEach(function (it, i) {
+          var row = h('div', { class: 'trow' });
+          row.appendChild(h('span', { class: 'idx', text: ('0' + (i + 1)).slice(-2) }));
+
+          var extra = extrasOf(it);
+          row.appendChild(h('div', { class: 'main' }, [
+            h('span', { class: 'txt', text: cellText({ key: mainKey }, it) }),
+            extra.length ? h('em', { class: 'extra', text: extra.join(' · ') }) : null
+          ]));
+
+          if (showSay) {
+            row.appendChild(h('span', { class: 'say', text: sampleRender(it.text) || '—' }));
+          }
+          if (timeField) {
+            row.appendChild(h('span', { class: 'tm', text: cellText(timeField, it) }));
+          }
+
+          row.appendChild(h('span', { class: 'acts' }, [
+            h('button', {
+              class: 'icon-btn', type: 'button', title: '编辑这条', 'aria-label': '编辑这条',
+              onclick: function () { openEdit(i); }
+            }, ui.svg('sliders', 14)),
+            h('button', {
+              class: 'icon-btn del', type: 'button', title: '删除这条', 'aria-label': '删除这条',
+              onclick: function () { items.splice(i, 1); commit(); }
+            }, ui.svg('x', 14))
+          ]));
+
+          tbl.appendChild(row);
+        });
+
+        wrap.appendChild(tbl);
       }
       redraw();
 
       var actsKids = [];
       actsKids.push(h('button', {
         class: 'btn sm ghost', type: 'button',
-        onclick: function () { items.push(o.blank()); commit(); redraw(); }
+        onclick: function () { items.push(o.blank()); commit(); openEdit(items.length - 1); }
       }, [ui.svg('plus', 13), h('span', { text: ' 添加一条' })]));
       if (o.le) {
         actsKids.push(h('button', {
@@ -579,13 +884,13 @@
               if (!res) return;
               items.length = 0;
               res.forEach(function (x) { items.push(o.le.in ? o.le.in(x) : x); });
-              commit(); redraw();
+              commit();
             });
           }
-        }, [ui.svg('sliders', 13), h('span', { text: ' 大窗编辑' })]));
+        }, [ui.svg('bookmark', 13), h('span', { text: ' 批量编辑' })]));
       }
       actsKids.push(cnt);
-      return h('div', {}, [box, h('div', { class: 'lst-actions' }, actsKids)]);
+      return h('div', {}, [wrap, h('div', { class: 'lst-actions' }, actsKids)]);
     }
 
     /* ── 各类型字段 ─────────────────────────────────────────── */
@@ -595,6 +900,7 @@
       return inlineList({
         items: items, fields: item.fields, blank: item.blank, title: item.label, sub: item.sub,
         empty: item.empty, itemTitle: item.itemTitle, validate: item.validate,
+        defaultText: item.defaultText,
         le: item.le ? { fields: item.le.fields, in: null } : null,
         onCommit: function (list) {
           /* 空列表写回 null（不是 []）：config.py 的 _normalize_template_list /
@@ -610,12 +916,18 @@
       var wrap = h('div', {});
       GUARD_LEVELS.forEach(function (lv) {
         var sub = h('div', { class: 'lst-sub' });
-        var head = h('h4', {}, [h('span', { text: lv.label }), h('em', { text: 'guard_welcome_templates_list.' + lv.key })]);
+        /* 等级名 + 键名。键名归「开发者视图」管，平时不占地方。 */
+        var head = h('h4', {}, [
+          h('span', { text: lv.label }),
+          h('em', { class: 'cfg-path', text: path + '.' + lv.key })
+        ]);
         sub.appendChild(head);
         var items = (Array.isArray(raw[lv.key]) ? raw[lv.key] : []).map(tplIn);
         sub.appendChild(inlineList({
-          items: items, fields: tplFields(), blank: tplBlank, title: lv.label + '欢迎模板',
-          sub: '按时段随机挑一条', empty: lv.label + '还没有多模板。', itemTitle: tplTitle, validate: tplValidate,
+          items: items, fields: tplFields(), blank: tplBlank, title: lv.label + (item.label || '欢迎模板'),
+          sub: item.sub || '按时段随机挑一条', empty: lv.label + '还没有多模板。', itemTitle: tplTitle, validate: tplValidate,
+          /* 每个等级各自的 00 默认行 */
+          defaultText: (item.defaults || {})[lv.key],
           le: { fields: tplFields(), in: null },
           onCommit: function (list) {
             var cur = getPath(obj, path);
@@ -795,13 +1107,28 @@
     function row(item, obj, path, onDirty, pane) {
       var val = getPath(obj, path);
       var isSwitch = item.t === 'switch';
-      var wide = item.wide || isSwitch === false && (item.t === 'textarea' || item.t === 'list' || item.t === 'rules' || item.t === 'guardlist' || item.t === 'guardmap' || item.t === 'uidmap' || item.t === 'fortune');
-      var el = h('div', { class: 'cfg-row' + (isSwitch ? '' : wide ? ' span2' : '') });
+      /* 只有「结构复杂、横着才看得清」的控件才占满整行。
+         textarea 曾经也被强制 span2，结果中文短文案被拉成一米长的输入框，
+         一屏只放得下 4 项 —— 正是这次要治的「从头看到尾」。 */
+      var fullRow = item.wide === true || item.t === 'list' || item.t === 'rules' ||
+        item.t === 'guardlist' || item.t === 'guardmap' || item.t === 'uidmap' || item.t === 'fortune';
+      var el = h('div', { class: 'cfg-row' + (isSwitch ? ' is-sw' : fullRow ? ' span2' : '') });
       el.dataset.path = path;
 
       var labelNode = h('span', { class: 'cfg-label' });
       var pathNode = h('code', { class: 'cfg-path' });
-      var head = h('div', { class: 'cfg-row-hd' }, [labelNode, pathNode]);
+      /* hint 收进标签旁的 ? 图标：直接铺在控件下方每条要多吃 20px，
+         24 条一组的页面就是这么被撑长的。悬停/聚焦才显示。 */
+      var hintIcon = null;
+      if (item.hint) {
+        hintIcon = h('span', {
+          class: 'cfg-q', tabindex: '0', role: 'note', 'aria-label': item.hint, title: item.hint
+        }, [h('span', { class: 'mark', text: '?' }), h('span', { class: 'tip', text: item.hint })]);
+        hintIcon._tipText = item.hint;
+      }
+      /* 键名默认不显示：78 行每行挂一条 features.xxx 是开发者视角泄漏进界面。
+         需要核对字段名时开「开发者视图」，或者悬停该行。 */
+      var head = h('div', { class: 'cfg-row-hd' }, [labelNode, hintIcon, pathNode]);
 
       var body;
       if (isSwitch) {
@@ -809,8 +1136,13 @@
         /* hint 统一由下面那段公共代码渲染并登记（要参与搜索高亮），这里不能再来一遍，
            否则开关行的提示会重复出现两行。 */
         el.appendChild(h('div', { class: 'cfg-sw' }, [
+          h('span', { class: 'cfg-lamp' + (val ? ' on' : ''), 'aria-hidden': 'true' }),
           swl,
-          ui.switch(!!val, function (on) { setPath(obj, path, on); onDirty(); })
+          ui.switch(!!val, function (on) {
+            setPath(obj, path, on); onDirty();
+            var lamp = el.querySelector('.cfg-lamp');
+            if (lamp) lamp.classList.toggle('on', !!on);
+          })
         ]));
         body = el;
       } else {
@@ -827,42 +1159,163 @@
         body = el;
       }
       if (item.hint) {
-        var hintNode = h('p', { class: 'cfg-hint' });
-        el.appendChild(hintNode);
-        el._hint = hintNode;
+        /* hint 已经在标签旁以 ? 图标呈现，不再在控件下方铺一行 */
       }
-      if (item.sub && item.t !== 'list' && item.t !== 'rules') el.appendChild(h('p', { class: 'cfg-hint', text: item.sub }));
 
       var rec = { el: el, item: item, path: path, texts: [] };
       rec.texts.push(txt(labelNode, item.label || path));
       rec.texts.push(txt(pathNode, path));
-      if (el._hint) rec.texts.push(txt(el._hint, item.hint));
-      rec.hay = [item.label || '', path, item.hint || '', item.sub || '', pane.group.label].join(' ').toLowerCase();
+      /* hint 的文字进了 tooltip，搜索高亮要作用在 .tip 上 */
+      if (hintIcon) rec.texts.push(txt(hintIcon.querySelector('.tip'), item.hint));
+      rec.hay = [item.label || '', path, item.hint || '', item.sub || '', pane.label || ''].join(' ').toLowerCase();
       return rec;
     }
 
     /* ── 面板（一组字段 + 搜索过滤）──────────────────────────── */
+    /* 组可以带 sections（如「欢迎与感谢」的分节），带 sections 的组
+       按小节折叠渲染；不带的就跟以前一样平铺。
+       关键：开关和它的文案输入框必须落在同一列，否则两列排下去
+       开关在左、文案在右，眼睛得左右来回跳。 */
+    /* 单列排布：一项一格，不再把相邻项合并 —— 合并出来的「开关 + 文案」
+       在单列里本来就该上下相邻，多包一层反而打乱横线。 */
+    function splitItems(items) {
+      return items.map(function (it) { return [it]; });
+    }
+
+    function isFullRow(it) {
+      return it.wide === true || it.t === 'list' || it.t === 'rules' ||
+        it.t === 'guardlist' || it.t === 'guardmap' || it.t === 'uidmap' || it.t === 'fortune';
+    }
+
+    /* 按 cell 渲染一格（可能是 1 个或 2 个 item）。
+       span2 只在「本身是全宽控件」或「表单项 + 它的多个兄弟」时用；
+       普通一项（含开关、单条文案）就占半列，两列并排，密度才上得来。 */
+    function renderCell(cell, obj, pathOf, onDirty, grec, sections, pane, grid) {
+      var needFull = cell.some(function (it) { return isFullRow(it); });
+      var wrap = h('div', { class: 'cfg-cell' + (needFull ? ' span2' : '') });
+      cell.forEach(function (item) {
+        var p = pathOf(item.p);
+        var rec = row(item, obj, p, onDirty, grec);
+        if (sections) {
+          rec.secKey = sections.key;
+          rec.secRec = sections.rec;
+          sections.rec.rows.push(rec);
+          rec.hay += ' ' + sections.label.toLowerCase();
+        }
+        grec.rows.push(rec);
+        pane.rows.push(rec);
+        wrap.appendChild(rec.el);
+      });
+      grid.appendChild(wrap);
+    }
+
+    /* 粗略行高估算：一个列表编辑器比六个开关还高，只数字段会让配平彻底跑偏 */
+    function estRowH(it) {
+      if (it.t === 'list' || it.t === 'rules' || it.t === 'guardlist' ||
+          it.t === 'guardmap' || it.t === 'uidmap' || it.t === 'fortune') return 150;
+      if (it.t === 'switch') return 44;
+      if (it.t === 'textarea') return 96;
+      return 56;
+    }
+
     function buildPane(groups, obj, pathOf, onDirty) {
       var pane = { groups: [], rows: [], texts: [], q: '' };
+      /* 布局 = 若干「段」。每段要么是两栏（两条独立的 flex 列并排堆），
+         要么是一张整行卡片（文案类分组，表格长文案需要整行宽度）。
+         不用单层 grid 自动流：行高由同行最高的卡片决定，普通卡片和
+         整行卡片混排时会在中间留出大片空白（实测空过 290px）。 */
       var main = h('div', {});
+      var loadA = 0, loadB = 0;
+      var HEAD_H = 96;
+      var rowA = null, rowB = null;   /* 当前两栏段 */
+
+      function ensureRow() {
+        if (rowA) return;
+        rowA = h('div', { class: 'cfg-col' });
+        rowB = h('div', { class: 'cfg-col' });
+        main.appendChild(h('div', { class: 'cfg-flow' }, [rowA, rowB]));
+        loadA = 0; loadB = 0;
+      }
+      function closeRow() { rowA = null; rowB = null; }
+
       groups.forEach(function (g) {
+        var grec = { key: g.key, label: g.label, rows: [], items: g.items,
+                     domain: g.domain || 'sys', secs: [] };
+
+        /* 把组切成若干「块」，每块可单独落栏；巨无霸组因此能被拆到两栏 */
+        var blocks = [];
+        if (g.sections && g.sections.length) {
+          g.sections.forEach(function (sd) {
+            var open = secOpen(g.key, sd.key, sd.open !== false);
+            var wrap = h('div', { class: 'cfg-sec' + (open ? '' : ' shut') });
+            var headBtn = h('button', {
+              class: 'cfg-sec-hd', type: 'button', 'aria-expanded': open ? 'true' : 'false'
+            }, [
+              h('span', { class: 'caret' }, ui.svg('right', 13)),
+              h('span', { class: 'txt', text: sd.label }),
+              h('em', { class: 'cnt', text: String(sd.items.length) })
+            ]);
+            headBtn.addEventListener('click', function () {
+              var shut = !wrap.classList.contains('shut');
+              wrap.classList.toggle('shut', shut);
+              headBtn.setAttribute('aria-expanded', shut ? 'false' : 'true');
+              secSet(g.key, sd.key, !shut);
+            });
+            var grid = h('div', { class: 'cfg-cols' });
+            var secRec = { key: sd.key, group: g.key, dfltOpen: sd.open !== false,
+                           rows: [], el: wrap, btn: headBtn,
+                           count: headBtn.querySelector('.cnt') };
+            splitItems(sd.items).forEach(function (cell) {
+              renderCell(cell, obj, pathOf, onDirty, grec,
+                { key: sd.key, rec: secRec, label: sd.label }, pane, grid);
+            });
+            wrap.appendChild(headBtn);
+            wrap.appendChild(grid);
+            grec.sections = grec.sections || [];
+            grec.sections.push(secRec);
+            blocks.push({
+              node: wrap,
+              weight: sd.items.reduce(function (n, it) { return n + estRowH(it); }, 0) + 48
+            });
+          });
+        } else {
+          var cols = h('div', { class: 'cfg-cols' });
+          splitItems(g.items).forEach(function (cell) {
+            renderCell(cell, obj, pathOf, onDirty, grec, null, pane, cols);
+          });
+          blocks.push({
+            node: cols,
+            weight: (g.items || []).reduce(function (n, it) { return n + estRowH(it); }, 0)
+          });
+        }
+
+        /* 整组落栏，不跨栏拆开 —— 同一组的字段必须待在一起，
+           否则「迎宾」被劈成两半，读起来反而断。配平只按整组重量来做。 */
+        var totalH = blocks.reduce(function (n, b) { return n + b.weight; }, 0) + HEAD_H;
         var sec = h('section', { class: 'cfg-group', id: 'cfg-g-' + g.key });
-        sec.appendChild(h('header', {}, [ui.svg(g.icon, 15), h('h3', { text: g.label }), h('span', { class: 'gtag', text: g.key }) ]));
+        sec.dataset.group = g.key;
+        sec.appendChild(h('header', {}, [
+          ui.svg(g.icon, 15),
+          h('h3', { text: g.label }),
+          h('span', { class: 'gtag', text: g.key })
+        ]));
         if (g.desc) sec.appendChild(h('p', { class: 'gdesc', text: g.desc }));
         var body = h('div', { class: 'cfg-body' });
-        var cols = h('div', { class: 'cfg-cols' });
-        var grec = { key: g.key, label: g.label, sec: sec, rows: [], items: g.items };
-        var groupPane = { group: g, texts: [] };
-        g.items.forEach(function (item) {
-          var p = pathOf(item.p);
-          var rec = row(item, obj, p, onDirty, groupPane);
-          grec.rows.push(rec);
-          pane.rows.push(rec);
-          cols.appendChild(rec.el);
-        });
-        body.appendChild(cols);
+        blocks.forEach(function (b) { body.appendChild(b.node); });
         sec.appendChild(body);
-        main.appendChild(sec);
+        /* full = 整行卡片（文案类分组）：先结束当前两栏段，单独占一段 */
+        if (g.full) {
+          closeRow();
+          sec.classList.add('cfg-group-full');
+          main.appendChild(sec);
+        } else {
+          ensureRow();
+          if (loadA <= loadB) { rowA.appendChild(sec); loadA += totalH; }
+          else { rowB.appendChild(sec); loadB += totalH; }
+        }
+        grec.sec = sec;
+        grec.secs = [sec];
+
         pane.groups.push(grec);
       });
       pane.node = main;
@@ -871,6 +1324,20 @@
 
     function anchorList(pane, onJump) {
       var nav = h('nav', { class: 'cfg-side' });
+
+      /* 域切换：进页面第一件事是「我要改哪一类」，不是「滚到第几屏」 */
+      var dom = h('div', { class: 'cfg-domains', role: 'tablist' });
+      DOMAINS.forEach(function (d) {
+        dom.appendChild(h('button', {
+          class: 'cfg-domain' + (S.domain === d.key ? ' on' : ''), type: 'button',
+          dataset: { d: d.key }, role: 'tab',
+          'aria-selected': S.domain === d.key ? 'true' : 'false',
+          title: d.desc || '',
+          onclick: function () { setDomain(d.key); }
+        }, [ui.svg(d.icon, 13), h('span', { text: d.label })]));
+      });
+      nav.appendChild(dom);
+
       pane.groups.forEach(function (g) {
         var cnt = h('em', { text: String(g.rows.length) });
         var btn = h('button', {
@@ -902,13 +1369,49 @@
       });
       pane.groups.forEach(function (g) {
         var vis = g.rows.filter(function (r) { return !r.el.classList.contains('hidden'); });
-        g.sec.classList.toggle('hidden', !vis.length);
-        if (g.anchor) g.anchor.classList.toggle('hidden', !vis.length);
-        if (g.count) g.count.textContent = ql ? (vis.length + '/' + g.rows.length) : String(g.rows.length);
+        /* 域过滤：不在当前域的组整个隐藏（"全部" 域不过滤）。
+           一组可能被拆到两栏，所有卡片都要同步隐藏。 */
+        var inDomain = !S.domain || S.domain === 'all' || g.domain === S.domain;
+        var hideAll = !vis.length || !inDomain;
+        (g.secs || [g.sec]).forEach(function (n) { if (n) n.classList.toggle('hidden', hideAll); });
+        if (g.anchor) {
+          g.anchor.classList.toggle('hidden', hideAll);
+          if (g.count) g.count.textContent = ql ? (vis.length + '/' + g.rows.length) : String(g.rows.length);
+        }
+        /* 小节：把没命中的行藏起来，命中就自动展开（搜索不该被折叠挡住） */
+        (g.sections || []).forEach(function (s) {
+          var sv = s.rows.filter(function (r) { return !r.el.classList.contains('hidden'); });
+          if (ql && !sv.length) { s.el.classList.add('hidden'); }
+          else {
+            s.el.classList.remove('hidden');
+            /* 有搜索命中就展开；否则回到用户自己设的折叠状态 */
+            var shut = ql ? false : !secOpen(g.key, s.key, s.dfltOpen);
+            s.el.classList.toggle('shut', shut);
+            var hd = s.el.querySelector('.cfg-sec-hd');
+            if (hd) hd.setAttribute('aria-expanded', shut ? 'false' : 'true');
+          }
+          if (s.count) s.count.textContent = ql ? (sv.length + '/' + s.rows.length) : String(s.rows.length);
+        });
       });
       S.hitN = hits;
       if (hitN) hitN.textContent = ql ? ('命中 ' + hits + ' 项') : '';
       S.flashPath = '';
+    }
+
+    /* 切换域：只显示该域的分组，并回到顶部 */
+    function setDomain(key) {
+      if (S.domain === key) return;
+      S.domain = key;
+      if (panes[S.tab]) applyFilter(panes[S.tab], S.q);
+      setActiveDomain(key);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function setActiveDomain(key) {
+      if (!active) return;
+      active.querySelectorAll('.cfg-domain').forEach(function (b) {
+        b.classList.toggle('on', b.dataset.d === key);
+      });
     }
 
     function jumpTo(g) {
@@ -1205,7 +1708,18 @@
         }, ui.svg('x', 13)),
         hitN
       ]);
-      return h('div', { class: 'cfg-head' }, [left, pick, h('span', { class: 'grow' }), search]);
+      /* 开发者视图：把每行右侧的 config_to_dict 键名挂出来。平时不显示。 */
+      var devBtn = h('button', {
+        class: 'cfg-dev' + (S.devView ? ' on' : ''), type: 'button',
+        title: '显示每个字段对应的配置键名', 'aria-pressed': S.devView ? 'true' : 'false',
+        onclick: function () {
+          S.devView = !S.devView;
+          document.body.classList.toggle('cfg-dev', S.devView);
+          devBtn.classList.toggle('on', S.devView);
+          devBtn.setAttribute('aria-pressed', S.devView ? 'true' : 'false');
+        }
+      }, [h('span', { text: '键名' })]);
+      return h('div', { class: 'cfg-head' }, [left, pick, h('span', { class: 'grow' }), search, devBtn]);
     }
 
     function firstHit() {

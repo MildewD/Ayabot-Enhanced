@@ -38,6 +38,8 @@ class AuthManager:
         # 上次校验时的凭证文件签名，避免每次轮询都打 B 站接口
         self._last_signature: Optional[tuple] = None
         self._last_validated: float = 0.0
+        # 上次生效的凭证内容指纹，内容没变就不重复热换（否则刷新后的新凭证会被旧文件顶回去）
+        self._last_fingerprint: Optional[tuple] = None
 
     # ── 凭证状态（供 WebUI 展示/引导重新登录） ────────────────
 
@@ -103,6 +105,7 @@ class AuthManager:
             self.mark_ok()
             self._save_credential(credential)
             self.mark_validated()
+            self._last_fingerprint = self._fingerprint(credential)
             return credential
 
         reason = (
@@ -137,6 +140,7 @@ class AuthManager:
             self.mark_ok()
             self._save_credential(credential)
             self.mark_validated()
+            self._last_fingerprint = self._fingerprint(credential)
             return credential
 
     def load_credential_sync(self) -> Optional[Credential]:
@@ -161,15 +165,20 @@ class AuthManager:
 
     def _credential_candidate_paths(self) -> list[Path]:
         paths: list[Path] = []
-        uid = self.config.account_uid
-        if uid:
-            store_path = Path(self.config.auth.credential_store_path)
-            project_root = (
-                store_path.parent.parent.parent.parent if store_path.is_absolute() else Path()
-            )
-            paths.append(project_root / "accounts" / uid / "credential.json")
+        accounts_path = self._accounts_credential_path()
+        if accounts_path is not None:
+            paths.append(accounts_path)
         paths.append(Path(self.config.auth.credential_store_path))
         return paths
+
+    @staticmethod
+    def _fingerprint(credential: Credential) -> tuple:
+        """凭证内容指纹，用来判断磁盘上的凭证是不是真的换了。"""
+        return (
+            credential.sessdata or "",
+            credential.bili_jct or "",
+            credential.ac_time_value or "",
+        )
 
     async def try_pick_up_new_credential(self) -> Optional[Credential]:
         """磁盘凭证有变化且有效时返回新凭证，否则 None。
@@ -186,6 +195,13 @@ class AuthManager:
             return None
         self._last_signature = sig
         self._last_validated = time.time()
+        # 内容没变就不要返回，否则机器人会被反复「热换」回磁盘上的旧凭证
+        if self._fingerprint(credential) == self._last_fingerprint:
+            return None
+        self._last_fingerprint = self._fingerprint(credential)
+        # 扫码写的是 accounts/ 那份，这里把两份落点补齐，免得下次读到旧的
+        self._save_credential(credential)
+        self.mark_validated()
         return credential
 
     def mark_validated(self) -> None:
@@ -218,23 +234,38 @@ class AuthManager:
             dedeuserid=c.dedeuserid or None,
         )
 
-    def _load_stored_credential(self) -> Optional[Credential]:
-        # 优先从统一的 accounts/<uid>/credential.json 加载
+    def _accounts_credential_path(self) -> Optional[Path]:
+        """统一的 accounts/<uid>/credential.json 路径；未配置 account_uid 时返回 None。"""
         uid = self.config.account_uid
-        if uid:
-            # 从 credential_store_path 反推项目根目录
-            # credential_store_path = /root/ayabot/rooms/<id>/data/credential.json
-            # 项目根 = 上4级 = /root/ayabot/
-            store_path = Path(self.config.auth.credential_store_path)
-            project_root = store_path.parent.parent.parent.parent if store_path.is_absolute() else Path()
-            accounts_path = project_root / "accounts" / uid / "credential.json"
-            if accounts_path.exists():
-                return self._load_credential_file(accounts_path)
+        if not uid:
+            return None
+        # credential_store_path = <root>/rooms/<id>/data/credential.json，项目根 = 上 4 级
+        store_path = Path(self.config.auth.credential_store_path)
+        project_root = (
+            store_path.parent.parent.parent.parent if store_path.is_absolute() else Path()
+        )
+        return project_root / "accounts" / uid / "credential.json"
 
-        # 降级到旧的 per-room 路径
-        path = Path(self.config.auth.credential_store_path)
-        if path.exists():
-            return self._load_credential_file(path)
+    def _load_stored_credential(self) -> Optional[Credential]:
+        """读取磁盘凭证：两份候选里取更新时间最新的那份。
+
+        accounts/<uid>/credential.json 与房间 data/credential.json 是同一份凭证的两个落点，
+        刷新循环和扫码登录会分别写它们。谁新用谁，否则刷新后的新凭证会被旧文件顶回去。
+        """
+        candidates: list[Path] = []
+        accounts_path = self._accounts_credential_path()
+        if accounts_path is not None:
+            candidates.append(accounts_path)
+        candidates.append(Path(self.config.auth.credential_store_path))
+
+        existing = [p for p in candidates if p.exists()]
+        if not existing:
+            return None
+        existing.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in existing:
+            credential = self._load_credential_file(path)
+            if credential is not None:
+                return credential
         return None
 
     def _load_credential_file(self, path: Path) -> Optional[Credential]:
@@ -257,9 +288,10 @@ class AuthManager:
             return None
 
     def _save_credential(self, credential: Credential) -> None:
-        path = Path(self.config.auth.credential_store_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        """把凭证写到所有候选落点（房间 data/ 与 accounts/<uid>/ 各一份）。
 
+        两份必须同步写：读取时会挑最新的一份，只写其中一份的话另一份旧凭证会被当成最新的。
+        """
         cookies = credential.get_cookies()
         payload = {
             "SESSDATA": cookies.get("SESSDATA", ""),
@@ -268,8 +300,14 @@ class AuthManager:
             "DedeUserID": cookies.get("DedeUserID", ""),
             "ac_time_value": cookies.get("ac_time_value", ""),
         }
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
 
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        for path in self._credential_candidate_paths():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            except OSError as exc:
+                self.logger.warning("failed to save credential to %s: %s", path, exc)
 
     async def _is_valid(self, credential: Credential) -> bool:
         try:
@@ -311,6 +349,12 @@ class AuthManager:
         while True:
             await asyncio.sleep(interval)
 
+            # 每轮先取磁盘上最新的凭证：用户重新扫码后旧对象已经作废，
+            # 继续拿它去刷新只会把状态写回「失效」并把旧凭证写回磁盘。
+            latest = self.load_credential_sync()
+            if latest is not None:
+                credential = latest
+
             try:
                 valid = await credential.check_valid()
             except Exception as exc:  # noqa: BLE001
@@ -341,6 +385,8 @@ class AuthManager:
             try:
                 await credential.refresh()
                 self._save_credential(credential)
+                self.mark_validated()
+                self._last_fingerprint = self._fingerprint(credential)
                 self.logger.info("credential refreshed and persisted")
             except Exception as exc:  # noqa: BLE001
                 self.logger.warning("credential refresh failed: %s", exc)

@@ -391,154 +391,6 @@
     return running.concat(rooms.filter(function (r) { return !isRunning(r); }));
   }
 
-  function switchesCard(data, view) {
-    var card = h('section', { class: 'card ov-switches' });
-    var list = roomsForPicker(data);
-
-    if (!list.length) {
-      card.appendChild(h('header', {}, [h('h2', { text: '常用开关' })]));
-      card.appendChild(ui.empty('还没有房间', '新建房间后，这里可以一键开关常用功能。'));
-      return card;
-    }
-
-    // 默认选第一个运行中的房间；用户切换后记住（只存页面 state）
-    if (!view.cfgRoomId || !list.some(function (r) { return String(r.room_id) === String(view.cfgRoomId); })) {
-      view.cfgRoomId = String(list[0].room_id);
-    }
-    var room = list.filter(function (r) { return String(r.room_id) === String(view.cfgRoomId); })[0];
-
-    var picker = ui.select(
-      list.map(function (r) {
-        return { value: String(r.room_id), label: roomName(r) + (isRunning(r) ? '' : '（已停止）') };
-      }),
-      view.cfgRoomId,
-      { class: 'inp sm', 'aria-label': '选择要配置的房间' }
-    );
-    picker.addEventListener('change', function () {
-      view.cfgRoomId = picker.value;
-      paint();
-    });
-
-    var status = h('span', { class: 'ov-stamp' });
-    var reloadBtn = h('button', {
-      class: 'btn sm', type: 'button', title: '重新读取该房间配置',
-      onclick: function () { paint(); }
-    }, [ui.svg('refresh', 13), h('span', { text: '刷新' })]);
-    var goCfg = h('button', {
-      class: 'btn sm', type: 'button', text: '去配置',
-      onclick: function () {
-        if (AYA.pages && hasPage('settings')) view.ctx.go('settings', { id: view.cfgRoomId });
-        else view.ctx.go('room', { id: view.cfgRoomId });
-      }
-    });
-
-    card.appendChild(h('header', {}, [
-      h('h2', { text: '常用开关' }),
-      status,
-      h('div', { class: 'sp' }, [picker, reloadBtn, goCfg])
-    ]));
-
-    var box = h('div', { class: 'feat-list' });
-    var foot = h('div', { class: 'ov-swfoot' });
-    card.appendChild(box);
-    card.appendChild(foot);
-
-    function paint() {
-      ui.clear(box);
-      ui.clear(foot);
-      status.textContent = '读取中…';
-      box.appendChild(ui.skeleton(4));
-
-      var rid = view.cfgRoomId;
-      view.ctx.api.get('/api/rooms/' + encodeURIComponent(rid) + '/config').then(function (cfg) {
-        // 期间用户又切了房间就别画了
-        if (String(view.cfgRoomId) !== String(rid)) return;
-        ui.clear(box);
-        status.textContent = '真实值 · 房间 ' + rid;
-        renderRows(cfg || {});
-        renderFoot();
-      }, function (err) {
-        if (String(view.cfgRoomId) !== String(rid)) return;
-        ui.clear(box);
-        status.textContent = '读取失败';
-        box.appendChild(ui.empty('读不到这个房间的配置', String(err && err.message || err),
-          h('button', { class: 'btn sm', type: 'button', text: '重试', onclick: function () { paint(); } })));
-      });
-    }
-
-    function renderRows(cfg) {
-      SWITCHES.forEach(function (s) {
-        var on = !!readPath(cfg, s.path);
-        var row = h('div', { class: 'feat-row' });
-        var sw = ui.switch(on, function (next) { commit(row, sw, s, on, next, cfg); });
-        var extra = typeof s.extra === 'function' ? (s.extra(cfg) || '') : '';
-        row.appendChild(h('span', { class: 'feat-lb', text: s.label }));
-        row.appendChild(h('span', { class: 'feat-ex', text: extra }));
-        row.appendChild(sw);
-        box.appendChild(row);
-      });
-
-      // 只读：关键词回复（后端整段覆盖，单键写入会丢规则）
-      var kr = cfg.keyword_reply || {};
-      var krOn = !!kr.enabled;
-      var n = (kr.rules || []).length;
-      box.appendChild(h('div', { class: 'feat-row ro' }, [
-        h('span', { class: 'feat-lb', text: '关键词回复' }),
-        h('span', { class: 'feat-ex', text: n ? n + ' 条规则' : '' }),
-        h('span', { class: 'badge' + (krOn ? ' acc' : ''), text: krOn ? '开' : '关' }),
-        h('span', { class: 'feat-ro', text: '去配置页改' })
-      ]));
-    }
-
-    function renderFoot() {
-      foot.appendChild(h('span', { class: 'ov-note', text: '改动写入该房间的配置，需重启房间后生效（旧版同样如此）。' }));
-      foot.appendChild(h('button', {
-        class: 'btn sm', type: 'button',
-        onclick: function (e) {
-          var btn = e.currentTarget;
-          btn.disabled = true;
-          btn.textContent = '重启中…';
-          view.ctx.api.post('/api/rooms/' + encodeURIComponent(view.cfgRoomId) + '/restart').then(function () {
-            ui.toast('已请求重启「' + (roomName(room) || view.cfgRoomId) + '」，开关随后生效');
-            btn.disabled = false;
-            btn.textContent = '重启此机器人';
-          }, function (err) {
-            ui.toast('重启失败：' + String(err && err.message || err), 'err');
-            btn.disabled = false;
-            btn.textContent = '重启此机器人';
-          });
-        },
-        text: '重启此机器人'
-      }));
-    }
-
-    /** 乐观更新 + pending 禁用 + 失败回滚 */
-    function commit(row, sw, spec, wasOn, next, cfg) {
-      if (row.classList.contains('pending')) return;
-      row.classList.add('pending');
-      sw.classList.add('busy');
-      var inputs = row.querySelectorAll('input');
-      Array.prototype.forEach.call(inputs, function (i) { i.disabled = true; });
-
-      view.ctx.api.post('/api/rooms/' + encodeURIComponent(view.cfgRoomId) + '/config', payloadFor(spec.path, next))
-        .then(function () {
-          row.classList.remove('pending');
-          sw.classList.remove('busy');
-          Array.prototype.forEach.call(inputs, function (i) { i.disabled = false; });
-          ui.toast('已' + (next ? '开启' : '关闭') + '「' + spec.label + '」（房间 ' + roomName(room) + '）· 重启后生效');
-        }, function (err) {
-          // 回滚：把复选框拨回去（.switch 的视觉由 :checked 驱动），并解除 pending
-          Array.prototype.forEach.call(inputs, function (i) { i.checked = wasOn; i.disabled = false; });
-          sw.classList.remove('busy');
-          row.classList.remove('pending');
-          ui.toast('保存失败，已还原：' + String(err && err.message || err), 'err');
-        });
-    }
-
-    paint();
-    return card;
-  }
-
   function hasPage(key) {
     var list = (AYA.pages || []);
     for (var i = 0; i < list.length; i++) if (list[i].key === key) return true;
@@ -593,32 +445,205 @@
       var view = { ctx: ctx, filter: 'all', alive: true, timer: null };
       var root = h('div', { class: 'ov' });
 
-      function paint(data) {
-        if (!view.alive) return;
+      /* 骨架只建一次，自动刷新只换数据区：
+         以前每 30 秒 ui.clear(root) 把整页（含常用开关的房间下拉）重建一遍，
+         正在操作时会被打断、下拉被重置、焦点丢失。 */
+      function build(data) {
         ui.clear(root);
-        root.appendChild(kpiRow(data));
-        var grid = h('div', { class: 'grid g-main' }, [
-          h('div', { class: 'grid ov-col' }, [rackCard(data, view), attentionCard(data, view)]),
+        var kpi = h('div', {});
+        root.appendChild(kpi);
+        var rack = h('div', {});
+        var attn = h('div', {});
+        var sw = h('div', {});
+        var spark = h('div', {});
+        root.appendChild(h('div', { class: 'grid g-main' }, [
+          h('div', { class: 'grid ov-col' }, [rack, attn]),
           h('aside', { class: 'grid ov-side' }, [
-            switchesCard(data, view),
-            sparkCard(data),
+            sw, spark,
             h('p', { class: 'ov-legend', text: '点表格里的任意一行进入房间控制台；数据每 ' + (REFRESH_MS / 1000) + ' 秒自动刷新一次。' })
           ])
-        ]);
-        root.appendChild(grid);
+        ]));
+        view.slots = { kpi: kpi, rack: rack, attn: attn, sw: sw, spark: spark };
+        paint(data);
+      }
+
+      function paint(data) {
+        if (!view.alive || !view.slots) return;
+        var s = view.slots;
+        ui.clear(s.kpi); s.kpi.appendChild(kpiRow(data));
+        ui.clear(s.rack); s.rack.appendChild(rackCard(data, view));
+        ui.clear(s.attn); s.attn.appendChild(attentionCard(data, view));
+        ui.clear(s.spark); s.spark.appendChild(sparkCard(data));
+        paintSwitches(data);
+      }
+
+      /* 常用开关单独维护：房间下拉只建一次，之后只刷新开关行 */
+      var swBuilt = false;
+      var swRefs = null;
+
+      function paintSwitches(data) {
+        var host = view.slots.sw;
+        var list = roomsForPicker(data);
+        if (!list.length) {
+          ui.clear(host);
+          host.appendChild(h('section', { class: 'card ov-switches' }, [
+            h('header', {}, [h('h2', { text: '常用开关' })]),
+            ui.empty('还没有房间', '新建房间后，这里可以一键开关常用功能。')
+          ]));
+          swBuilt = false; swRefs = null;
+          return;
+        }
+        if (!swBuilt || !swRefs || !swRefs.picker.isConnected) {
+          var card = h('section', { class: 'card ov-switches' });
+          if (!view.cfgRoomId || !list.some(function (r) { return String(r.room_id) === String(view.cfgRoomId); })) {
+            view.cfgRoomId = String(list[0].room_id);
+          }
+          var picker = ui.select(
+            list.map(function (r) {
+              return { value: String(r.room_id), label: roomName(r) + (isRunning(r) ? '' : '（已停止）') };
+            }),
+            view.cfgRoomId,
+            { class: 'inp sm', 'aria-label': '选择要配置的房间' }
+          );
+          picker.addEventListener('change', function () {
+            view.cfgRoomId = picker.value;
+            loadSwitchConfig();
+          });
+          var status = h('span', { class: 'ov-stamp' });
+          var reloadBtn = h('button', {
+            class: 'btn sm', type: 'button', title: '重新读取该房间配置',
+            onclick: function () { loadSwitchConfig(); }
+          }, [ui.svg('refresh', 13), h('span', { text: '刷新' })]);
+          var goCfg = h('button', {
+            class: 'btn sm', type: 'button', text: '去配置',
+            onclick: function () {
+              if (AYA.pages && hasPage('settings')) view.ctx.go('settings', { id: view.cfgRoomId });
+              else view.ctx.go('room', { id: view.cfgRoomId });
+            }
+          });
+          card.appendChild(h('header', {}, [
+            h('h2', { text: '常用开关' }), status,
+            h('div', { class: 'sp' }, [picker, reloadBtn, goCfg])
+          ]));
+          var box = h('div', { class: 'feat-list' });
+          var foot = h('div', { class: 'ov-swfoot' });
+          card.appendChild(box); card.appendChild(foot);
+          ui.clear(host); host.appendChild(card);
+          swRefs = { card: card, picker: picker, status: status, box: box, foot: foot, sig: '' };
+          swBuilt = true;
+          loadSwitchConfig();
+        } else {
+          /* 房间列表可能变了（新建/删除）→ 同步选项，但保留当前选择 */
+          var cur = view.cfgRoomId;
+          var opts = list.map(function (r) { return String(r.room_id) + '|' + roomName(r) + (isRunning(r) ? '' : '（已停止）'); }).join(';');
+          if (swRefs.optSig !== opts) {
+            swRefs.optSig = opts;
+            ui.clear(swRefs.picker);
+            list.forEach(function (r) {
+              swRefs.picker.appendChild(h('option', { value: String(r.room_id), text: roomName(r) + (isRunning(r) ? '' : '（已停止）') }));
+            });
+            swRefs.picker.value = cur;
+          }
+        }
+      }
+
+      function loadSwitchConfig() {
+        var refs = swRefs;
+        if (!refs) return;
+        var rid = view.cfgRoomId;
+        refs.status.textContent = '读取中…';
+        if (!refs.box.firstChild) refs.box.appendChild(ui.skeleton(4));
+        view.ctx.api.get('/api/rooms/' + encodeURIComponent(rid) + '/config').then(function (cfg) {
+          if (String(view.cfgRoomId) !== String(rid) || swRefs !== refs) return;
+          refs.status.textContent = '真实值 · 房间 ' + rid;
+          paintSwitchRows(refs, cfg || {});
+        }, function (err) {
+          if (String(view.cfgRoomId) !== String(rid) || swRefs !== refs) return;
+          ui.clear(refs.box);
+          refs.status.textContent = '读取失败';
+          refs.box.appendChild(ui.empty('读不到这个房间的配置', String(err && err.message || err),
+            h('button', { class: 'btn sm', type: 'button', text: '重试', onclick: function () { loadSwitchConfig(); } })));
+        });
+      }
+
+      function paintSwitchRows(refs, cfg) {
+        ui.clear(refs.box);
+        ui.clear(refs.foot);
+        SWITCHES.forEach(function (s) {
+          var on = !!readPath(cfg, s.path);
+          var row = h('div', { class: 'feat-row' });
+          var sw = ui.switch(on, function (next) { commit(row, sw, s, on, next, cfg); });
+          var extra = typeof s.extra === 'function' ? (s.extra(cfg) || '') : '';
+          row.appendChild(h('span', { class: 'feat-lb', text: s.label }));
+          row.appendChild(h('span', { class: 'feat-ex', text: extra }));
+          row.appendChild(sw);
+          refs.box.appendChild(row);
+        });
+        var kr = cfg.keyword_reply || {};
+        var krOn = !!kr.enabled;
+        var n = (kr.rules || []).length;
+        refs.box.appendChild(h('div', { class: 'feat-row ro' }, [
+          h('span', { class: 'feat-lb', text: '关键词回复' }),
+          h('span', { class: 'feat-ex', text: n ? n + ' 条规则' : '' }),
+          h('span', { class: 'badge' + (krOn ? ' acc' : ''), text: krOn ? '开' : '关' }),
+          h('span', { class: 'feat-ro', text: '去配置页改' })
+        ]));
+        refs.foot.appendChild(h('span', { class: 'ov-note', text: '改动写入该房间的配置，需重启房间后生效（旧版同样如此）。' }));
+        refs.foot.appendChild(h('button', {
+          class: 'btn sm', type: 'button',
+          onclick: function (e) {
+            var btn = e.currentTarget;
+            btn.disabled = true;
+            btn.textContent = '重启中…';
+            view.ctx.api.post('/api/rooms/' + encodeURIComponent(view.cfgRoomId) + '/restart').then(function () {
+              ui.toast('已请求重启「' + view.cfgRoomId + '」，开关随后生效');
+              btn.disabled = false;
+              btn.textContent = '重启此机器人';
+            }, function (err) {
+              ui.toast('重启失败：' + String(err && err.message || err), 'err');
+              btn.disabled = false;
+              btn.textContent = '重启此机器人';
+            });
+          },
+          text: '重启此机器人'
+        }));
+      }
+
+      /** 乐观更新 + pending 禁用 + 失败回滚 */
+      function commit(row, sw, spec, wasOn, next, cfg) {
+        if (row.classList.contains('pending')) return;
+        row.classList.add('pending');
+        sw.classList.add('busy');
+        var inputs = row.querySelectorAll('input');
+        Array.prototype.forEach.call(inputs, function (i) { i.disabled = true; });
+
+        view.ctx.api.post('/api/rooms/' + encodeURIComponent(view.cfgRoomId) + '/config', payloadFor(spec.path, next))
+          .then(function () {
+            row.classList.remove('pending');
+            sw.classList.remove('busy');
+            Array.prototype.forEach.call(inputs, function (i) { i.disabled = false; });
+            ui.toast('已' + (next ? '开启' : '关闭') + '「' + spec.label + '」· 重启后生效');
+          }, function (err) {
+            Array.prototype.forEach.call(inputs, function (i) { i.checked = wasOn; i.disabled = false; });
+            sw.classList.remove('busy');
+            row.classList.remove('pending');
+            ui.toast('保存失败，已还原：' + String(err && err.message || err), 'err');
+          });
       }
 
       function fail(err) {
         if (!view.alive) return;
         ui.clear(root);
+        view.slots = null; swBuilt = false; swRefs = null;
         root.appendChild(ui.empty('读取运行数据失败', String(err && err.message || err),
           h('button', { class: 'btn primary', type: 'button', text: '重试', onclick: function () { boot(); } })));
       }
 
       function boot() {
         ui.clear(root);
+        view.slots = null; swBuilt = false; swRefs = null;
         root.appendChild(ui.skeleton(6));
-        load(ctx).then(function (data) { paint(data); }, fail);
+        load(ctx).then(function (data) { build(data); }, fail);
       }
 
       view.reload = boot;
@@ -629,7 +654,7 @@
           boot();
           view.timer = setInterval(function () {
             if (view.alive && document.visibilityState !== 'hidden') {
-              load(ctx).then(function (data) { paint(data); }, function () { /* 轮询失败保留旧画面 */ });
+              load(ctx).then(function (data) { if (view.slots) paint(data); else build(data); }, function () { /* 轮询失败保留旧画面 */ });
             }
           }, REFRESH_MS);
           return function unmount() {

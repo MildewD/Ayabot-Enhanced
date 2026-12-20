@@ -19,6 +19,7 @@
   var fmt = ui.fmt;
 
   var THEME_KEY = 'ayabot.theme';
+  var REMEMBER_KEY = 'ayabot.login.remember';
   var DEFAULT_PAGE = 'overview';
   /* 正式产品身份：改版仓库 MildewD/Ayabot-Enhanced。界面所有品牌字样都取这里，
      以后改名只动这一处。 */
@@ -94,6 +95,35 @@
       if (!p.adminOnly) return true;
       return !state.roleKnown || state.role === 'admin';
     });
+  }
+
+  /* ══ 记住账号密码 ══════════════════════════════════════════════ */
+  /* 存在浏览器 localStorage 里（本机、明文）。WebView2 的用户数据目录在
+     data/webview，属于本机数据；公用电脑请不要勾选。 */
+  function loadRemembered() {
+    try {
+      var raw = localStorage.getItem(REMEMBER_KEY);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      if (!obj || !obj.username || !obj.password) return null;
+      return {
+        username: String(obj.username),
+        password: decodeURIComponent(escape(atob(String(obj.password))))
+      };
+    } catch (e) { return null; }
+  }
+
+  function saveRemembered(username, password) {
+    try {
+      localStorage.setItem(REMEMBER_KEY, JSON.stringify({
+        username: String(username || ''),
+        password: btoa(unescape(encodeURIComponent(String(password || ''))))
+      }));
+    } catch (e) { /* 隐私模式忽略 */ }
+  }
+
+  function clearRemembered() {
+    try { localStorage.removeItem(REMEMBER_KEY); } catch (e) { /* 忽略 */ }
   }
 
   /* ══ 主题 ══════════════════════════════════════════════════════ */
@@ -501,13 +531,21 @@
     ui.clear(app);
 
     var errBox = h('div', { class: 'login-err hidden' });
+    var saved = loadRemembered();
     var userInput = ui.input({ id: 'lg-user', name: 'username', autocomplete: 'username', placeholder: '用户名' });
     var passInput = ui.input({ id: 'lg-pass', name: 'password', type: 'password', autocomplete: 'current-password', placeholder: '密码' });
+    var rememberOn = !!saved;
+    var rememberBox = ui.switch(rememberOn, function (on) { rememberOn = !!on; }, '记住账号和密码');
+    if (saved) {
+      userInput.value = saved.username;
+      passInput.value = saved.password;
+    }
     var submit = h('button', { class: 'btn primary wide lg', type: 'submit', text: '登录' });
     var form = h('form', { class: 'login-form', onsubmit: onSubmit }, [
       errBox,
       ui.field('用户名', userInput),
       ui.field('密码', passInput),
+      h('div', { class: 'login-remember' }, [rememberBox]),
       submit
     ]);
 
@@ -542,11 +580,10 @@
         state.role = (data && data.role) || 'user';
         state.roleKnown = true;
         state.mustReset = !!(data && data.must_reset_password);
-        mountApp();
-        var back = parseHash().name;
-        go(back && back !== 'login' ? back : DEFAULT_PAGE);
+        if (rememberOn) saveRemembered(u, p); else clearRemembered();
+        try { sessionStorage.removeItem('ayabot.loggedout'); } catch (e) { /* 忽略 */ }
         ui.toast('欢迎回来，' + state.username);
-        if (state.mustReset) forcePasswordDialog();
+        enterApp();
       }, function (err) {
         submit.disabled = false;
         submit.textContent = '登录';
@@ -602,6 +639,7 @@
       api.post('/api/user/password', payload).then(function (res) {
         state.mustReset = false;
         if (res && res.new_username) state.username = res.new_username;
+        clearRemembered();
         renderUserMenu();
         ui.toast('密码已更新');
       }, function (err) {
@@ -638,6 +676,7 @@
       api.post('/api/user/password', payload).then(function (res) {
         state.mustReset = false;
         if (res && res.new_username) state.username = res.new_username;
+        clearRemembered();
         renderUserMenu();
         ui.toast('密码已更新，请记住新密码');
       }, function (err) {
@@ -668,6 +707,8 @@
     document.removeEventListener('keydown', onGlobalKey);
     document.removeEventListener('click', onDocClick, true);
     document.removeEventListener('visibilitychange', onVisibility);
+    // 主动退出时不让自动登录把人又拉回来（记住的账号密码仍保留在登录框里）
+    try { sessionStorage.setItem('ayabot.loggedout', '1'); } catch (e) { /* 忽略 */ }
     location.hash = '#/login';
     mountLogin();
     ui.toast('已退出登录（浏览器端会话已结束）');
@@ -847,7 +888,14 @@
       renderNav();
       return state.rooms;
     }, function (err) {
-      if (err && err.code === 401) { state.authed = false; mountLogin(); }
+      if (err && err.code === 401) {
+        // 会话过期：有记住的账号密码就自动重新登录，否则回登录页
+        autoLogin().then(function (ok) {
+          if (ok) { state.mounted = true; renderRoute(); renderNav(); return; }
+          state.authed = false;
+          mountLogin();
+        });
+      }
       return state.rooms;
     });
   }
@@ -874,6 +922,34 @@
 
   function queryFlag(name) { return flag(name); }
 
+  /** 用记住的账号密码自动登录；成功返回 Promise<true>，没记住或失败返回 Promise<false> */
+  function autoLogin() {
+    try { if (sessionStorage.getItem('ayabot.loggedout') === '1') return Promise.resolve(false); } catch (e) { /* 忽略 */ }
+    var saved = loadRemembered();
+    if (!saved) return Promise.resolve(false);
+    return api.post('/api/login', { username: saved.username, password: saved.password }).then(function (data) {
+      state.authed = true;
+      state.username = (data && data.username) || saved.username;
+      state.role = (data && data.role) || 'user';
+      state.roleKnown = true;
+      state.mustReset = !!(data && data.must_reset_password);
+      return true;
+    }, function () {
+      return false;
+    });
+  }
+
+  /** 登录成功后把外壳挂起来（手动登录与自动登录共用） */
+  function enterApp() {
+    mountApp();
+    var back = parseHash().name;
+    go(back && back !== 'login' ? back : DEFAULT_PAGE);
+    startPoll();
+    if (queryFlag('palette') === '1') openPalette();
+    flushWaiters();
+    if (state.mustReset) forcePasswordDialog();
+  }
+
   function boot2() {
     var app = document.getElementById('app');
     if (!app) return;
@@ -891,7 +967,19 @@
       if (queryFlag('palette') === '1') openPalette();
       flushWaiters();
     }, function (err) {
-      if (err && err.code === 401) { mountLogin(); flushWaiters(); return; }
+      if (err && err.code === 401) {
+        // 会话过期（或重启后内存会话丢失）→ 有记住的账号密码就自动登录
+        autoLogin().then(function (ok) {
+          if (ok) {
+            ui.toast('欢迎回来，' + state.username);
+            enterApp();
+            return;
+          }
+          mountLogin();
+          flushWaiters();
+        });
+        return;
+      }
       mountError(err);
     });
   }
